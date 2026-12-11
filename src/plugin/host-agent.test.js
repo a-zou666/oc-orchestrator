@@ -37,16 +37,22 @@ test('workspace controller leases share state and remain usable after another vi
  assert.equal(b.engine.snapshot().providers.planner.engine,'pi');b.dispose();runtime.dispose();assert.equal(listeners.size,0);
 });
 
-test('GUI runtime refreshes externally changed shared settings and publishes new model',async()=>{
- const data=new Map();let shared={planner_model:'old'};
- const ctx={pluginId:'oc',events:{on(){return ()=>{};},async emit(){}},storage:{async get(k){return data.get(k);},async set(k,v){data.set(k,v);},async delete(k){data.delete(k);}},bridge:{async invoke(){throw new Error('unexpected bridge');}}};
- const runtime=createRuntime(ctx,{settingsPollMs:10,settings:{async read(){return shared;},async write(v){shared=v;}}});
+test('GUI runtime refreshes shared settings only on config events or demand, without background reads',async(t)=>{
+ const data=new Map(), listeners=new Map();let shared={planner_model:'old'},reads=0;
+ t.mock.timers.enable({apis:['setTimeout']});
+ const ctx={pluginId:'oc',events:{on(topic,fn){listeners.set(topic,fn);return ()=>listeners.delete(topic);},async emit(topic,event){await listeners.get(topic)?.(event);}},storage:{async get(k){return data.get(k);},async set(k,v){data.set(k,v);},async delete(k){data.delete(k);}},bridge:{async invoke(){throw new Error('unexpected bridge');}}};
+ const runtime=createRuntime(ctx,{settings:{async read(){reads++;return shared;},async write(v){shared=v;}}});
  try {
   const c=runtime.acquireController({workspacePath:'C:/w'});await c.ready();assert.equal(c.engine.snapshot().providers.planner.model,'old');
   shared={...shared,planner_model:'external-cli-change'};
-  await new Promise(resolve=>setTimeout(resolve,40));
+  const initialReads=reads;t.mock.timers.tick(60_000);await Promise.resolve();assert.equal(reads,initialReads);
+  assert.equal(c.engine.snapshot().providers.planner.model,'old');
+  await ctx.events.emit('plugin-config://changed',{pluginId:'different'});assert.equal(reads,initialReads);
+  await ctx.events.emit('plugin-config://changed',{pluginId:'oc'});
   assert.equal(c.engine.snapshot().providers.planner.model,'external-cli-change');
   assert.equal(data.get('config.planner_model'),'external-cli-change');
+  let publications=0;const unsubscribe=c.engine.subscribe(()=>publications++);
+  const before=publications;await runtime.refreshConfig();assert.equal(publications,before,'unchanged disk config must not publish');unsubscribe();
  } finally {runtime.dispose();}
 });
 test('last view lease release preserves active plan approval; runtime disposal cancels it',async()=>{
@@ -60,17 +66,28 @@ test('last view lease release preserves active plan approval; runtime disposal c
  assert.equal(b.engine.snapshot().phase,'awaiting_plan_approval');runtime.dispose();await work;
  assert.equal(b.engine.snapshot().pendingPlanApproval,null);
 });
-test('poll failure is visible without panel, blocks requests and recovers; disposal stops polling',async()=>{
+test('event refresh failure blocks requests and on-demand refresh recovers; disposal removes listener',async()=>{
  let failing=false,reads=0, shared={planner_model:'x'};const data=new Map();
- const ctx={pluginId:'oc',events:{on(){return ()=>{};},async emit(){}},storage:{async get(k){return data.get(k);},async set(k,v){data.set(k,v);},async delete(k){data.delete(k);}},bridge:{async invoke(){throw new Error('must not call provider');}}};
- const runtime=createRuntime(ctx,{settingsPollMs:10,settings:{async read(){reads++;if(failing)throw new Error('shared file unreadable');return shared;},async write(v){shared=v;}}});
+ const listeners=new Map();
+ const ctx={pluginId:'oc',events:{on(topic,fn){listeners.set(topic,fn);return ()=>listeners.delete(topic);},async emit(topic,event){await listeners.get(topic)?.(event);}},storage:{async get(k){return data.get(k);},async set(k,v){data.set(k,v);},async delete(k){data.delete(k);}},bridge:{async invoke(){throw new Error('must not call provider');}}};
+ const runtime=createRuntime(ctx,{settings:{async read(){reads++;if(failing)throw new Error('shared file unreadable');return shared;},async write(v){shared=v;}}});
  const c=runtime.acquireController({workspacePath:'C:/w'});await c.ready();failing=true;
- await new Promise(resolve=>setTimeout(resolve,35));
+ await assert.rejects(ctx.events.emit('plugin-config://changed',{pluginId:'oc'}),/unreadable/);
  assert.match(c.engine.snapshot().configurationError,/unreadable/);
  await c.engine.submit('hello');assert.match(c.engine.snapshot().error.message,/unreadable/);
- failing=false;await new Promise(resolve=>setTimeout(resolve,30));assert.equal(c.engine.snapshot().configurationError,null);
- runtime.dispose();await new Promise(resolve=>setTimeout(resolve,15));const before=reads;
- await new Promise(resolve=>setTimeout(resolve,30));assert.equal(reads,before);
+ failing=false;await runtime.refreshConfig();assert.equal(c.engine.snapshot().configurationError,null);
+ runtime.dispose();const before=reads;assert.equal(listeners.size,0);
+ await ctx.events.emit('plugin-config://changed',{pluginId:'oc'});assert.equal(reads,before);
+});
+
+test('available engine with no providers uses its actual default configuration; Executor need not support readOnly',async()=>{
+ const {ctx}=host(async emit=>{emit('delta','{"text":"ok","toolCalls":[]}');emit('usage',{input_tokens:1,output_tokens:1});emit('done');});
+ ctx.agent.catalog=async()=>[{...entry,engine:'codex',readOnly:false,providers:[],models:[{id:'test',label:'Test'}]}];
+ const selected={...config,role:'executor',agent_engine:'codex',provider_id:''};
+ const result=await completeHostAgent(ctx,selected,{messages:[],tools:[]});
+ assert.equal(result.text,'ok');assert.equal(ctx.spec.providerId,'');assert.equal(ctx.spec.model,'test');assert.equal(ctx.spec.readOnly,false);
+ await assert.rejects(completeHostAgent(ctx,{...selected,role:'planner'},{messages:[],tools:[]}),/Planner 需要只读/);
+ await assert.rejects(completeHostAgent(ctx,{...selected,provider_id:'missing'},{messages:[],tools:[]}),/渠道已不存在/);
 });
 
 

@@ -1,1 +1,2 @@
-export { createPanel } from "./panel.js";
+export { createCapsule } from './capsule.js';
+export { createSettings } from './settings.js';

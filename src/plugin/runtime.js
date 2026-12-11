@@ -8,7 +8,7 @@ const ACTIVE_PHASES = new Set(["planning", "executing", "escalated", "awaiting_p
 const USAGE_FIELDS = ["input_tokens", "output_tokens", "total_tokens"];
 const emptyUsage = () => Object.fromEntries(USAGE_FIELDS.map((field) => [field, 0]));
 
-export function createRuntime(ctx, { settings, settingsPollMs = 2000 } = {}) {
+export function createRuntime(ctx, { settings } = {}) {
   let disposed = false;
   let configRevision = 0;
   let configurationError = null;
@@ -30,33 +30,6 @@ export function createRuntime(ctx, { settings, settingsPollMs = 2000 } = {}) {
   const configListener = ctx.events.on("plugin-config://changed", (event) => {
     if (!disposed && event?.pluginId === ctx.pluginId && !store.ownsEvent(event)) return store.refresh();
   });
-
-  let settingsTimer;
-  let settingsFingerprint;
-  if (settings) {
-    const poll = async () => {
-      try {
-        const raw = await settings.read();
-        if (disposed) return;
-        const fingerprint = JSON.stringify(raw);
-        if (fingerprint !== settingsFingerprint) {
-          await store.refresh();
-          settingsFingerprint = fingerprint;
-        }
-      } catch (error) {
-        if (!disposed) {
-          settingsFingerprint = undefined;
-          // refresh records loadError as well as notifying views, so requests
-          // cannot proceed with a silently stale configuration.
-          try { await store.refresh(); }
-          catch (refreshError) { console.error("[OC Orchestrator] 共享设置同步失败", refreshError.message); }
-        }
-      } finally {
-        if (!disposed) settingsTimer = setTimeout(poll, settingsPollMs);
-      }
-    };
-    settingsTimer = setTimeout(poll, settingsPollMs);
-  }
 
   function createController({ workspacePath, onState, onEvent } = {}) {
     if (disposed) throw new Error("插件已释放。");
@@ -186,14 +159,13 @@ export function createRuntime(ctx, { settings, settingsPollMs = 2000 } = {}) {
     };
     controllers.add(owner);
 
-    // The panel receives controls, never the raw engine/provider/config objects.
+    // Views receive controls, never the raw engine/provider/config objects.
     const facade = Object.freeze({
       snapshot: () => exposeState(engine.snapshot()),
       ready() {
         assertActive();
         return store.ready().then(() => {
           assertActive();
-          publish();
           return exposeState(engine.snapshot());
         });
       },
@@ -263,13 +235,14 @@ export function createRuntime(ctx, { settings, settingsPollMs = 2000 } = {}) {
     importConfig: (text) => store.importConfig(text, { assertAllowed() { for (const controller of controllers) controller.assertConfigImportAllowed(); } }),
     async catalog(workspacePath) {
       if (typeof ctx.agent?.catalog !== "function" || typeof ctx.agent?.start !== "function") throw new Error("当前 CC GUI 缺少 ctx.agent.catalog/start；OC 禁止降级。");
-      return validateAgentCatalog(await ctx.agent.catalog(workspacePath));
+      const entries = validateAgentCatalog(await ctx.agent.catalog(workspacePath));
+      console.info('[OC Orchestrator] agent.catalog', JSON.stringify(entries.map(({ engine, label, available, readOnly, providers, models }) => ({ engine, label, available, readOnly, providers, models }))));
+      return entries;
     },
     refreshConfig: () => store.refresh(),
     dispose() {
       if (disposed) return;
       disposed = true;
-      clearTimeout(settingsTimer);
       configListener();
       try {
         for (const controller of [...controllers]) controller.dispose();

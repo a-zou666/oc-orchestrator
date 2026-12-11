@@ -1,562 +1,123 @@
-// src/ui/panel.js
-var h = (react, type, props, ...children) => react.createElement(type, props, ...children);
-var PHASE_LABELS = {
-  idle: "IDLE",
-  planning: "PLANNING",
-  executing: "EXECUTING",
-  escalated: "ESCALATED",
-  awaiting_plan_approval: "REVIEW",
-  paused: "PAUSED",
-  complete: "COMPLETE",
-  error: "ERROR"
-};
-function errorText(error) {
-  if (!error) return "";
-  if (typeof error === "string") return error;
-  return [error.code, error.message].filter(Boolean).join(": ") || String(error);
-}
-function configErrorText(error, text) {
-  let message = errorText(error);
-  for (const match of text.matchAll(/"[^"\r\n]*(?:api[_-]?key|token|secret)[^"\r\n]*"\s*:\s*"([^"\r\n]+)"/gi)) {
-    message = message.split(match[1]).join("[REDACTED]");
-  }
-  return message.replace(/\b(?:sk|rk|key|token)-[A-Za-z0-9_-]+/gi, "[REDACTED]");
-}
-function activityLabel(event) {
-  if (!event || typeof event !== "object") return "\u5DE5\u5177\u6D3B\u52A8";
-  const name = event.name ? ` ${event.name}` : "";
-  const labels = {
-    approval_requested: `\u7B49\u5F85\u5BA1\u6279${name}`,
-    approval_denied: `\u5DF2\u62D2\u7EDD${name}`,
-    tool_started: `\u5F00\u59CB${name}`,
-    tool_finished: `\u5B8C\u6210${name}`,
-    plan_progress: `\u8BA1\u5212\u6B65\u9AA4\u66F4\u65B0${event.step_id ? `\uFF1A${event.step_id}` : ""}`
-  };
-  return labels[event.type] ?? `${event.type ?? "\u5DE5\u5177\u4E8B\u4EF6"}${name}`;
-}
-function statusMark(status) {
-  if (status === "completed") return "\u2713";
-  if (status === "in_progress") return "\u25F7";
-  if (status === "blocked") return "!";
-  return "\u25CB";
-}
-function createPanel(ctx, createController) {
-  const react = ctx?.react;
-  if (!react || typeof react.createElement !== "function" || typeof react.useState !== "function" || typeof react.useEffect !== "function" || typeof react.useRef !== "function") {
-    throw new TypeError("createPanel requires ctx.react with createElement, useState, useEffect, and useRef.");
-  }
-  if (typeof createController !== "function") throw new TypeError("createPanel requires createController.");
-  function Panel({ workspacePath = "" } = {}) {
-    const [state, setState] = react.useState({ phase: "idle", recentActivity: [] });
-    const [input, setInput] = react.useState("");
-    const [localActivity, setLocalActivity] = react.useState([]);
-    const [controllerError, setControllerError] = react.useState("");
-    const [ready, setReady] = react.useState(false);
-    const [configStatus, setConfigStatus] = react.useState("");
-    const [configReady, setConfigReady] = react.useState(false);
-    const [modeBusy, setModeBusy] = react.useState(false);
-    const [planFeedback, setPlanFeedback] = react.useState({ id: null, text: "" });
-    const mounted = react.useRef(false);
-    const engineRef = react.useRef(null);
-    const controllerRef = react.useRef(null);
-    const latestState = react.useRef(null);
-    const operationGeneration = react.useRef(0);
-    react.useEffect(() => {
-      mounted.current = true;
-      let alive = true;
-      operationGeneration.current += 1;
-      setReady(false);
-      setState({ phase: "idle", recentActivity: [] });
-      setInput("");
-      setLocalActivity([]);
-      setControllerError("");
-      setConfigStatus("");
-      setConfigReady(false);
-      setModeBusy(false);
-      setPlanFeedback({ id: null, text: "" });
-      latestState.current = null;
-      let engine;
-      let unsubscribe;
-      const onState = (next) => {
-        if (!alive || !next || typeof next !== "object") return;
-        latestState.current = next;
-        setState(next);
-      };
-      const onEvent = (event) => {
-        if (!alive || /config/i.test(String(event?.type ?? ""))) return;
-        const item = { at: (/* @__PURE__ */ new Date()).toISOString(), message: activityLabel(event) };
-        setLocalActivity((items) => [...items, item].slice(-16));
-      };
-      try {
-        if (!workspacePath.trim()) return () => {
-          alive = false;
-          mounted.current = false;
-        };
-        const created = createController({ workspacePath, onEvent, onState });
-        engine = created?.engine ?? created;
-        if (!engine || typeof engine.submit !== "function" || typeof engine.approve !== "function" || typeof engine.cancel !== "function") {
-          throw new TypeError("createController must return an engine with submit(), approve(), and cancel().");
-        }
-        engineRef.current = engine;
-        controllerRef.current = created;
-        if (typeof engine.subscribe === "function") {
-          unsubscribe = engine.subscribe(onState);
-        } else if (typeof engine.snapshot === "function") {
-          onState(engine.snapshot());
-        }
-        if (typeof created?.ready !== "function") {
-          setReady(true);
-          setConfigReady(true);
-        } else Promise.resolve(created.ready()).then(() => {
-          if (!alive || !mounted.current || engineRef.current !== engine) return;
-          if (typeof engine.snapshot === "function") onState(engine.snapshot());
-          setReady(true);
-          setConfigReady(true);
-        }).catch((error) => {
-          if (alive && mounted.current && engineRef.current === engine) {
-            setControllerError(errorText(error));
-            setReady(true);
-          }
-        });
-      } catch (error) {
-        setControllerError(errorText(error));
-      }
-      return () => {
-        alive = false;
-        mounted.current = false;
-        operationGeneration.current += 1;
-        if (typeof unsubscribe === "function") unsubscribe();
-        latestState.current = null;
-        const controller = controllerRef.current;
-        controllerRef.current = null;
-        if (engineRef.current === engine) engineRef.current = null;
-        if (typeof controller?.dispose === "function") controller.dispose();
-        else if (engine && typeof engine.cancel === "function") engine.cancel();
-      };
-    }, [workspacePath]);
-    const phase = String(state.uiPhase ?? PHASE_LABELS[state.phase] ?? "IDLE").toUpperCase();
-    const artifact = state.artifact;
-    const steps = Array.isArray(artifact?.steps) ? artifact.steps : [];
-    const completed = steps.filter((step) => step.status === "completed").length;
-    const progress = steps.length ? Math.round(completed / steps.length * 100) : 0;
-    const engineApproval = state.pendingApproval;
-    const activeApproval = engineApproval;
-    const planApproval = state.pendingPlanApproval;
-    const feedback = planFeedback.id === planApproval?.id ? planFeedback.text : "";
-    const approvalMode = state.planApprovalMode ?? "auto";
-    const renderedEngine = engineRef.current;
-    const running = ["PLANNING", "EXECUTING", "ESCALATED", "REVIEW", "PAUSED"].includes(phase);
-    const recent = [
-      ...Array.isArray(state.recentActivity) ? state.recentActivity : [],
-      ...localActivity
-    ].sort((a, b) => String(a.at ?? "").localeCompare(String(b.at ?? ""))).slice(-24);
-    const approve = (approved) => {
-      if (!activeApproval || renderedEngine !== engineRef.current) return;
-      try {
-        if (engineApproval) {
-          engineRef.current?.approve(engineApproval.id, Boolean(approved));
-          return;
-        }
-      } catch (error) {
-        setControllerError(errorText(error));
-      }
-    };
-    const approvePlan = (approved) => {
-      const controller = controllerRef.current;
-      if (!planApproval || renderedEngine !== engineRef.current || latestState.current?.pendingPlanApproval?.id !== planApproval.id) return;
-      try {
-        if (typeof controller?.approvePlan !== "function") throw new Error("integration \u5C1A\u672A\u63D0\u4F9B approvePlan()\u3002");
-        if (controller.approvePlan(planApproval.id, approved, feedback) === false) throw new Error("\u8BA1\u5212\u5BA1\u6279\u5DF2\u5931\u6548\uFF0C\u8BF7\u67E5\u770B\u5F53\u524D\u8BA1\u5212\u3002");
-        setPlanFeedback({ id: null, text: "" });
-        setControllerError("");
-      } catch (error) {
-        setControllerError(configErrorText(error, ""));
-      }
-    };
-    const changeMode = async (mode) => {
-      const controller = controllerRef.current;
-      if (!controller || modeBusy) return;
-      if (typeof controller.setPlanApprovalMode !== "function") {
-        setConfigStatus("integration \u5C1A\u672A\u63D0\u4F9B setPlanApprovalMode()\u3002");
-        return;
-      }
-      setModeBusy(true);
-      setConfigStatus("");
-      try {
-        await controller.setPlanApprovalMode(mode);
-        if (mounted.current && controllerRef.current === controller) setConfigStatus(`\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F\u5DF2\u4FDD\u5B58\uFF1A${mode === "review" ? "Review" : "Auto"}\u3002`);
-      } catch (error) {
-        if (mounted.current && controllerRef.current === controller) setConfigStatus(`\u6A21\u5F0F\u4FDD\u5B58\u5931\u8D25\uFF1A${configErrorText(error, "")}`);
-      } finally {
-        if (mounted.current && controllerRef.current === controller) setModeBusy(false);
-      }
-    };
-    const submit = (event) => {
-      event?.preventDefault?.();
-      const text = input.trim();
-      const engine = engineRef.current;
-      if (!text || !engine || !configReady) return;
-      const operation = ++operationGeneration.current;
-      setControllerError("");
-      try {
-        const result = engine.submit(text);
-        setInput("");
-        Promise.resolve(result).catch((error) => {
-          if (mounted.current && engineRef.current === engine && operation === operationGeneration.current) setControllerError(errorText(error));
-        });
-      } catch (error) {
-        setControllerError(errorText(error));
-      }
-    };
-    const cancel = () => {
-      operationGeneration.current += 1;
-      try {
-        engineRef.current?.cancel();
-      } catch (error) {
-        setControllerError(errorText(error));
-      }
-    };
-    return h(
-      react,
-      "div",
-      { className: "oc-root" },
-      h(
-        react,
-        "header",
-        { className: "oc-head" },
-        h(
-          react,
-          "div",
-          null,
-          h(react, "div", { className: "oc-title" }, "OC Orchestrator"),
-          h(react, "div", { className: "oc-phase", role: "status", "aria-live": "polite" }, phase)
-        ),
-        h(
-          react,
-          "div",
-          { className: "oc-phase", title: state.activeModel ?? "" },
-          state.activeRole ? `${state.activeRole} \xB7 ` : "",
-          state.activeModel ?? "\u7B49\u5F85\u4EFB\u52A1"
-        )
-      ),
-      h(react, "div", { className: "oc-muted", style: { overflowWrap: "anywhere" } }, workspacePath || "\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A"),
-      h(
-        react,
-        "div",
-        { className: "oc-actions", role: "group", "aria-label": "\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F" },
-        h(react, "span", null, "\u8BA1\u5212\u5BA1\u6279"),
-        ...configReady ? ["auto", "review"].map((mode) => h(react, "button", {
-          key: mode,
-          className: "oc-button",
-          type: "button",
-          "aria-pressed": approvalMode === mode,
-          disabled: !ready || modeBusy || !configReady,
-          onClick: () => changeMode(mode)
-        }, mode === "review" ? "Review" : "Auto")) : [h(react, "span", { className: "oc-muted", role: "status" }, ready ? "\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")]
-      ),
-      configStatus ? h(react, "div", { role: "status", className: "oc-code" }, configStatus) : null,
-      h(
-        react,
-        "form",
-        { className: "oc-form", onSubmit: submit },
-        h(
-          react,
-          "label",
-          null,
-          "\u4EFB\u52A1\u6216\u63D2\u8BDD",
-          h(react, "textarea", {
-            className: "oc-textarea",
-            value: input,
-            onChange: (event) => setInput(event.target.value),
-            onKeyDown: (event) => {
-              if (!event.isComposing && !event.nativeEvent?.isComposing && (event.ctrlKey || event.metaKey) && event.key === "Enter") submit(event);
-            },
-            placeholder: running ? "\u53D1\u9001\u65B0\u6D88\u606F\uFF0CPlanner \u4F1A\u5148\u5BA1\u6838\u5F53\u524D\u8BA1\u5212" : "\u63CF\u8FF0\u8981\u5B9E\u73B0\u7684\u4EFB\u52A1\uFF0C\u6216\u63D0\u51FA\u6280\u672F\u95EE\u9898",
-            "aria-label": running ? "\u5411 Planner \u53D1\u9001\u63D2\u8BDD" : "\u8F93\u5165\u4EFB\u52A1"
-          })
-        ),
-        h(
-          react,
-          "div",
-          { className: "oc-actions" },
-          h(react, "button", {
-            className: "oc-button oc-button-primary",
-            type: "submit",
-            disabled: !input.trim() || !ready || !configReady
-          }, running ? "\u63D2\u8BDD\u5E76\u5BA1\u6838" : "\u53D1\u9001\u7ED9 Planner"),
-          running || activeApproval || planApproval ? h(react, "button", {
-            className: "oc-button oc-button-danger",
-            type: "button",
-            onClick: cancel
-          }, "\u53D6\u6D88\u6267\u884C") : null
-        )
-      ),
-      planApproval ? h(
-        react,
-        "section",
-        { className: "oc-approval", "aria-live": "assertive" },
-        h(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u8BA1\u5212\u5BA1\u6279"),
-        h(react, "div", { className: "oc-code" }, `Implementation Plan \xB7 r${planApproval.revision} \xB7 ${planApproval.artifactId}`),
-        h(
-          react,
-          "label",
-          null,
-          "\u4FEE\u6539\u610F\u89C1",
-          h(react, "textarea", {
-            className: "oc-textarea",
-            "aria-label": "\u8BA1\u5212\u4FEE\u6539\u610F\u89C1",
-            value: feedback,
-            onChange: (event) => setPlanFeedback({ id: planApproval.id, text: event.target.value }),
-            placeholder: "\u63CF\u8FF0\u9700\u8981 Planner \u8C03\u6574\u7684\u5185\u5BB9"
-          })
-        ),
-        h(
-          react,
-          "div",
-          { className: "oc-actions" },
-          h(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approvePlan(true) }, "\u6279\u51C6\u6267\u884C"),
-          h(react, "button", { className: "oc-button", type: "button", onClick: () => approvePlan(false) }, "\u6253\u56DE\u4FEE\u6539")
-        )
-      ) : null,
-      activeApproval ? h(
-        react,
-        "section",
-        { className: "oc-approval", "aria-live": "assertive" },
-        h(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u64CD\u4F5C\u5BA1\u6279"),
-        h(react, "div", null, activeApproval.name ?? "\u5DE5\u5177\u64CD\u4F5C"),
-        activeApproval.input ? h(react, "pre", { className: "oc-code", style: { maxHeight: 180, overflow: "auto" } }, JSON.stringify(activeApproval.input, null, 2)) : null,
-        h(
-          react,
-          "div",
-          { className: "oc-actions" },
-          h(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approve(true) }, "\u6279\u51C6"),
-          h(react, "button", { className: "oc-button", type: "button", onClick: () => approve(false) }, "\u62D2\u7EDD")
-        )
-      ) : null,
-      h(
-        react,
-        "div",
-        { className: "oc-scroll" },
-        h(
-          react,
-          "section",
-          { className: "oc-section", "aria-label": "Token \u7528\u91CF" },
-          h(react, "div", { className: "oc-section-title" }, "Token \u7528\u91CF"),
-          h(
-            react,
-            "table",
-            { className: "oc-code", style: { width: "100%" } },
-            h(react, "thead", null, h(react, "tr", null, ...["\u89D2\u8272", "\u8F93\u5165", "\u8F93\u51FA", "\u603B\u8BA1", "\u7F13\u5B58\u8F93\u5165 / \u5360\u6BD4"].map((label) => h(react, "th", { key: label, scope: "col" }, label)))),
-            h(react, "tbody", null, ...["planner", "executor"].map((role) => h(
-              react,
-              "tr",
-              { key: role },
-              h(react, "th", { scope: "row" }, role === "planner" ? "Planner" : "Executor"),
-              ...["input_tokens", "output_tokens", "total_tokens"].map((field) => h(react, "td", { key: field }, state.usage?.[role]?.[field] ?? 0)),
-              h(react, "td", null, `${state.usage?.[role]?.cached_input_tokens ?? 0} / ${state.usage?.[role]?.input_tokens ? ((state.usage[role].cached_input_tokens ?? 0) * 100 / state.usage[role].input_tokens).toFixed(1) : "0.0"}%`)
-            )))
-          )
-        ),
-        controllerError ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, controllerError) : null,
-        state.error ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, errorText(state.error)) : null,
-        state.incident ? h(
-          react,
-          "section",
-          { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "\u4EA4\u63A5 / \u5F02\u5E38\u6458\u8981"),
-          h(react, "div", { className: "oc-code" }, state.incident.summary ?? state.incident.reason ?? "Planner \u6B63\u5728\u5BA1\u67E5")
-        ) : null,
-        state.answer ? h(
-          react,
-          "section",
-          { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "Planner \u56DE\u590D"),
-          h(react, "div", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, state.answer)
-        ) : null,
-        artifact ? h(
-          react,
-          "section",
-          { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, `Implementation Plan \xB7 r${artifact.revision ?? 1}`),
-          h(react, "div", { className: "oc-muted", role: "status" }, `${completed}/${steps.length} \u6B65\u5B8C\u6210 \xB7 ${progress}%`),
-          h(react, "progress", { value: completed, max: Math.max(steps.length, 1), "aria-label": "\u8BA1\u5212\u5B8C\u6210\u8FDB\u5EA6", style: { width: "100%" } }),
-          h(react, "div", { className: "oc-plan-list" }, ...steps.map((step) => h(
-            react,
-            "div",
-            { className: "oc-row", key: step.id },
-            h(react, "span", { className: "oc-mark", "aria-label": step.status }, statusMark(step.status)),
-            h(
-              react,
-              "div",
-              null,
-              h(react, "div", null, step.title ?? step.name ?? step.id),
-              step.description || step.details ? h(react, "div", { className: "oc-muted" }, step.description ?? step.details) : null,
-              Array.isArray(step.verificationCommands ?? step.verification) && (step.verificationCommands ?? step.verification).length ? h(react, "div", { className: "oc-code" }, (step.verificationCommands ?? step.verification).join("\n")) : null
-            )
-          ))),
-          h(
-            react,
-            "div",
-            { className: "oc-section" },
-            h(react, "div", { className: "oc-section-title" }, "\u9A8C\u6536\u547D\u4EE4"),
-            h(react, "div", { className: "oc-code" }, (artifact.verificationCommands ?? artifact.verification_commands ?? artifact.verification ?? []).join("\n") || "\u6682\u65E0")
-          ),
-          h(
-            react,
-            "div",
-            { className: "oc-section" },
-            h(react, "div", { className: "oc-section-title" }, "\u91CD\u89C4\u5212\u6761\u4EF6"),
-            h(react, "ul", null, ...(artifact.replanTriggers ?? artifact.replan_triggers ?? []).map((trigger, index) => h(react, "li", { key: `${index}-${trigger}` }, trigger)))
-          )
-        ) : null,
-        Array.isArray(state.checks) && state.checks.length ? h(
-          react,
-          "section",
-          { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "\u9A8C\u8BC1\u7ED3\u679C"),
-          h(react, "div", { className: "oc-plan-list" }, ...state.checks.map((check, index) => h(
-            react,
-            "div",
-            { className: "oc-row", key: `${check.command}-${index}` },
-            h(react, "span", { className: check.status === "passed" ? "oc-mark" : "oc-error" }, check.status === "passed" ? "\u2713" : check.status),
-            h(
-              react,
-              "div",
-              null,
-              h(react, "div", { className: "oc-code" }, check.command),
-              check.latest ? h(react, "div", { className: "oc-muted" }, check.latest) : null
-            )
-          )))
-        ) : null,
-        h(
-          react,
-          "section",
-          { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "Git diff \xB7 ", state.diffSummary ?? "\u5C1A\u672A\u91C7\u96C6"),
-          state.diff ? h(
-            react,
-            "details",
-            null,
-            h(react, "summary", null, "\u67E5\u770B diff"),
-            h(react, "pre", { className: "oc-code oc-diff" }, state.diff)
-          ) : h(react, "div", { className: "oc-muted" }, "\u6267\u884C\u5668\u8C03\u7528 git_diff \u540E\u5C06\u5728\u8FD9\u91CC\u663E\u793A\u53D8\u66F4\u3002")
-        ),
-        h(
-          react,
-          "section",
-          { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "\u6D3B\u52A8"),
-          recent.length ? h(react, "div", { className: "oc-activity-list", "aria-live": "polite" }, ...recent.map((item, index) => h(
-            react,
-            "div",
-            { className: "oc-row", key: `${item.at ?? index}-${index}` },
-            h(react, "span", { className: "oc-mark" }, "\xB7"),
-            h(react, "div", null, item.message ?? String(item))
-          ))) : h(react, "div", { className: "oc-muted" }, "\u6682\u65E0\u6D3B\u52A8")
-        )
-      )
-    );
-  }
-  return Panel;
-}
-
 // src/ui/settings.js
-var h2 = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
+var h = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
 function reasonLabel(reasoning2 = {}) {
   return reasoning2?.effort ?? reasoning2?.reasoning_effort ?? reasoning2?.thinkingConfig?.thinkingLevel ?? (reasoning2?.thinking?.type === "disabled" ? "none" : reasoning2?.thinking?.budget_tokens ?? reasoning2?.budget_tokens ?? reasoning2?.thinkingConfig?.thinkingBudget ?? "\u9ED8\u8BA4");
 }
 function changeReasoning(protocol, prior = {}, level, budget) {
   const next = { ...prior };
   for (const key of ["effort", "reasoning_effort", "thinking", "thinkingConfig", "budget_tokens"]) delete next[key];
+  if (level === "default") return next;
   if (protocol === "anthropic") {
-    next.thinking = level === "none" ? { type: "disabled" } : { type: "enabled", budget_tokens: Number(budget || 2048) };
+    next.thinking = level === "none" ? { type: "disabled" } : { type: "enabled", budget_tokens: Number(budget || { low: 1024, medium: 4096, high: 8192 }[level] || 2048) };
     if (level !== "none") next.max_tokens = Math.max(next.max_tokens ?? next.maxTokens ?? 4096, next.thinking.budget_tokens + 1024);
   } else if (protocol === "gemini") next.thinkingConfig = level === "budget" ? { thinkingBudget: Number(budget || 2048) } : level === "none" ? { thinkingBudget: 0 } : { thinkingLevel: level };
   else next[protocol === "codex_cli" ? "effort" : "reasoning_effort"] = level;
   return next;
 }
-function SettingsFields(r, config, update, disabled, catalog = []) {
+function Segments(r, label, value, choices, onChange, disabled = false) {
+  return h(r, "div", { className: "oc-segments", role: "group", "aria-label": label }, ...choices.map(([id, text, unavailable]) => h(r, "button", { key: id, type: "button", disabled: disabled || unavailable, "aria-pressed": value === id, onClick: () => onChange(id) }, text)));
+}
+var channelModels = (entry, provider) => (entry?.models ?? []).filter((model) => (!model.provider || model.provider === provider) && model.available !== false);
+function catalogStatus(catalog) {
+  if (!catalog.length) return "\u5BBF\u4E3B catalog \u8FD4\u56DE 0 \u4E2A\u5F15\u64CE\uFF0C\u5F53\u524D\u6CA1\u6709\u5BBF\u4E3B\u6E20\u9053\u3002";
+  return catalog.map((entry) => `${entry.label || entry.engine}\uFF1Aavailable=${entry.available}\uFF0CreadOnly=${entry.readOnly}\uFF0C${entry.providers.length} \u4E2A\u6E20\u9053\uFF0C${entry.models.length} \u4E2A\u6A21\u578B${entry.providers.length === 0 && entry.available ? "\uFF08\u4F7F\u7528\u9ED8\u8BA4\u914D\u7F6E\uFF09" : ""}`).join("\uFF1B");
+}
+function SettingsFields(r, config, update, disabled, catalog = [], catalogMessage = "") {
   const set = (key, value) => update((prior) => ({ ...prior, [key]: value }));
-  const input = (label, value, callback, props = {}) => h2(
-    r,
-    "label",
-    { className: "oc-setting-field" },
-    label,
-    h2(r, "input", { className: "oc-input", "aria-label": label, value: value ?? "", disabled, onChange: (e) => callback(e.target.value), ...props })
-  );
-  const select = (label, value, choices, callback) => h2(
-    r,
-    "label",
-    { className: "oc-setting-field" },
-    label,
-    h2(
-      r,
-      "select",
-      { className: "oc-input", "aria-label": label, value, disabled, onChange: (e) => callback(e.target.value) },
-      ...choices.map(([id, text, unavailable]) => h2(r, "option", { key: id, value: id, disabled: unavailable }, text))
-    )
-  );
-  return h2(
+  const row = (label, control, note) => h(
     r,
     "div",
-    { className: "oc-settings-grid" },
+    { className: "oc-setting-row" },
+    h(r, "span", { className: "oc-setting-label" }, label),
+    h(r, "div", { className: "oc-setting-control" }, control, note ? h(r, "small", { className: "oc-muted" }, note) : null)
+  );
+  const input = (label, value, callback, props = {}) => h(r, "input", { className: "oc-input", "aria-label": label, value: value ?? "", disabled, onChange: (e) => callback(e.target.value), ...props });
+  const select = (label, value, choices, callback) => h(
+    r,
+    "select",
+    { className: "oc-input", "aria-label": label, value, disabled, onChange: (e) => callback(e.target.value) },
+    ...choices.map(([id, text, unavailable]) => h(r, "option", { key: id, value: id, disabled: unavailable }, text))
+  );
+  return h(
+    r,
+    "div",
+    { className: "oc-settings-cards" },
     ...["planner", "executor"].map((role) => {
-      const label = role === "planner" ? "Planner\uFF08\u89C4\u5212\uFF09" : "Executor\uFF08\u6267\u884C\uFF09";
-      const key = (name) => `${role}_${name}`;
+      const title = role === "planner" ? "Planner\uFF08\u89C4\u5212\u6A21\u578B\uFF09" : "Executor\uFF08\u6267\u884C\u6A21\u578B\uFF09";
+      const name = role === "planner" ? "Planner" : "Executor";
+      const key = (field) => `${role}_${field}`;
       const protocol = config[key("protocol")];
       const native = protocol === "host_agent";
-      const selected = native ? JSON.stringify([config[key("agent_engine")], config[key("provider_id")]]) : "custom";
-      const channels = catalog.flatMap((entry2) => entry2.providers.map((provider) => [JSON.stringify([entry2.engine, provider.id]), `${entry2.label} \xB7 ${provider.label}${!entry2.readOnly ? "\uFF08\u4E0D\u652F\u6301\u53EA\u8BFB\u5DE5\u5177\u7F16\u6392\uFF09" : ""}`, !entry2.available || !entry2.readOnly]));
+      const providerId = config[key("provider_id")];
+      const selected = native ? JSON.stringify([config[key("agent_engine")], providerId]) : "custom";
+      const channels = catalog.flatMap((entry2) => (entry2.providers.length ? entry2.providers : [{ id: "", label: "\u9ED8\u8BA4\u914D\u7F6E" }]).map((provider) => [
+        JSON.stringify([entry2.engine, provider.id]),
+        `${entry2.label || entry2.engine}${entry2.providers.length ? " \xB7 " + provider.label : "\uFF08\u9ED8\u8BA4\u914D\u7F6E\uFF09"}${!entry2.available ? "\uFF08\u4E0D\u53EF\u7528\uFF09" : role === "planner" && !entry2.readOnly ? "\uFF08\u4E0D\u652F\u6301\u53EA\u8BFB\uFF09" : ""}`,
+        !entry2.available || provider.available === false || role === "planner" && !entry2.readOnly
+      ]));
+      if (native && !channels.some(([id]) => id === selected)) channels.push([selected, `${config[key("agent_engine")]} \xB7 ${providerId || "\u9ED8\u8BA4\u914D\u7F6E"}\uFF08catalog \u4E2D\u4E0D\u5B58\u5728\uFF09`, true]);
       const entry = catalog.find((item) => item.engine === config[key("agent_engine")]);
-      const models = (entry?.models ?? []).filter((item) => !item.provider || item.provider === config[key("provider_id")]);
+      const models = channelModels(entry, providerId);
       const reasoning2 = config[key("reasoning")] ?? {};
       const rawLevel = reasonLabel(reasoning2);
-      const level = typeof rawLevel === "number" ? "budget" : rawLevel === "\u9ED8\u8BA4" ? "default" : rawLevel;
-      const budget = reasoning2.thinking?.budget_tokens ?? reasoning2.budget_tokens ?? reasoning2.thinkingConfig?.thinkingBudget ?? 2048;
+      const level = rawLevel === "\u9ED8\u8BA4" ? "default" : typeof rawLevel === "number" && protocol === "anthropic" ? { 1024: "low", 4096: "medium", 8192: "high" }[rawLevel] ?? "" : rawLevel;
       const headers = Object.entries(config[key("http_headers")] ?? {});
-      return h2(
+      const modelChoices = [["", models.length ? "\u8BF7\u9009\u62E9\u6A21\u578B" : "catalog \u672A\u8FD4\u56DE\u53EF\u7528\u6A21\u578B", true], ...models.map((model) => [model.id, model.label])];
+      if (config[key("model")] && !models.some((model) => model.id === config[key("model")])) modelChoices.push([config[key("model")], `${config[key("model")]}\uFF08catalog \u4E2D\u4E0D\u5B58\u5728\uFF09`, true]);
+      return h(
         r,
-        "fieldset",
-        { className: "oc-settings-role", key: role, disabled },
-        h2(r, "legend", null, label),
-        select(`${label} \u6E20\u9053`, selected, [["", "\u8BF7\u9009\u62E9\u5BBF\u4E3B\u6E20\u9053", true], ...channels, ["custom", "\u81EA\u5B9A\u4E49\u76F4\u8FDE API / CLI"]], (value) => update((prior) => {
+        "section",
+        { className: "oc-settings-card", key: role, "aria-label": title },
+        h(r, "h3", null, title),
+        row("\u6E20\u9053", select(`${name} \u6E20\u9053`, selected, [...channels, ["custom", "\u81EA\u5B9A\u4E49\u76F4\u8FDE API"]], (value) => update((prior) => {
           if (value === "custom") return { ...prior, [key("protocol")]: "openai_responses", [key("agent_engine")]: "", [key("provider_id")]: "", [key("reasoning")]: {} };
           const [engine, provider] = JSON.parse(value);
-          return { ...prior, [key("protocol")]: "host_agent", [key("agent_engine")]: engine, [key("provider_id")]: provider, [key("model")]: "", [key("reasoning")]: {} };
-        })),
-        native ? select(`${label} \u6A21\u578B`, config[key("model")], [["", "\u8BF7\u9009\u62E9\u6A21\u578B", true], ...models.map((model) => [model.id, model.label])], (value) => set(key("model"), value)) : input(`${label} \u6A21\u578B`, config[key("model")], (value) => set(key("model"), value)),
-        select(`${label} Thinking / Reasoning`, level, (native ? ["default"] : protocol === "anthropic" ? ["default", "none", "budget"] : ["default", "none", "low", "medium", "high", ...protocol === "gemini" ? ["budget"] : []]).map((value) => [value, value === "default" ? "\u9ED8\u8BA4\uFF08\u5BBF\u4E3B\u6E20\u9053\u7531 CLI \u914D\u7F6E\u51B3\u5B9A\uFF09" : value]), (value) => set(key("reasoning"), value === "default" ? {} : changeReasoning(protocol, reasoning2, value, budget))),
-        native ? h2(r, "p", { className: "oc-muted" }, "\u5BBF\u4E3B agent.start \u4E0D\u652F\u6301\u8986\u76D6\u601D\u8003\u5F3A\u5EA6\u3002\u4EC5\u652F\u6301\u53EA\u8BFB\u6E20\u9053\uFF1B\u5199\u5165\u7531 OC \u5BA1\u6279\u5DE5\u5177\u6267\u884C\u3002") : h2(
+          const firstModel = channelModels(catalog.find((item) => item.engine === engine), provider)[0];
+          return { ...prior, [key("protocol")]: "host_agent", [key("agent_engine")]: engine, [key("provider_id")]: provider, [key("model")]: firstModel?.id ?? "", [key("reasoning")]: {} };
+        })), catalogMessage || catalogStatus(catalog)),
+        row(
+          "\u6A21\u578B",
+          native ? select(`${name} \u6A21\u578B`, config[key("model")], modelChoices, (value) => set(key("model"), value)) : input(`${name} \u6A21\u578B`, config[key("model")], (value) => set(key("model"), value)),
+          native && models.length === 0 ? "\u8BE5\u6E20\u9053 catalog \u672A\u8FD4\u56DE\u53EF\u7528\u6A21\u578B\uFF0C\u8BF7\u68C0\u67E5\u5BBF\u4E3B\u6E20\u9053\u914D\u7F6E\u3002" : ""
+        ),
+        row("\u601D\u8003\u5F3A\u5EA6", Segments(
+          r,
+          `${name} \u601D\u8003\u5F3A\u5EA6`,
+          level,
+          [["default", "\u9ED8\u8BA4"], ["low", "\u4F4E", native], ["medium", "\u4E2D", native], ["high", "\u9AD8", native]],
+          (value) => set(key("reasoning"), changeReasoning(protocol, reasoning2, value)),
+          disabled
+        ), native ? "\u5BBF\u4E3B agent.start \u4EC5\u652F\u6301\u9ED8\u8BA4\u601D\u8003\u5F3A\u5EA6\u3002" : ""),
+        !native ? h(
           r,
           "details",
-          { className: "oc-section" },
-          h2(r, "summary", null, "\u81EA\u5B9A\u4E49\u8FDE\u63A5\u53C2\u6570"),
-          select(`${label} \u534F\u8BAE`, protocol, ["openai_responses", "openai", "anthropic", "gemini", "codex_cli"].map((value) => [value, value]), (value) => update((prior) => ({ ...prior, [key("protocol")]: value, [key("reasoning")]: {} }))),
-          level === "budget" ? input(`${label} budget_tokens`, budget, (value) => set(key("reasoning"), changeReasoning(protocol, reasoning2, "budget", value)), { type: "number", min: 0 }) : null,
-          protocol === "codex_cli" ? input(`${label} Codex \u8DEF\u5F84`, config[key("codex_bin")], (value) => set(key("codex_bin"), value)) : null,
-          input(`${label} Base URL`, config[key("base_url")], (value) => set(key("base_url"), value), { type: "url" }),
-          input(`${label} API Key`, config[key("api_key")], (value) => set(key("api_key"), value), { type: "password", autoComplete: "new-password", placeholder: "\u7559\u7A7A\u4FDD\u7559\u5DF2\u4FDD\u5B58\u5BC6\u94A5" }),
-          ...headers.map(([name, value], index) => h2(
+          { className: "oc-connection" },
+          h(r, "summary", null, "\u8FDE\u63A5\u53C2\u6570\uFF08\u534F\u8BAE / Base URL / API Key / Header\uFF09"),
+          row("\u534F\u8BAE", select(`${name} \u534F\u8BAE`, protocol, ["openai_responses", "openai", "anthropic", "gemini", "codex_cli"].map((value) => [value, value]), (value) => update((prior) => ({ ...prior, [key("protocol")]: value, [key("reasoning")]: {} })))),
+          protocol === "codex_cli" ? row("Codex \u8DEF\u5F84", input(`${name} Codex \u8DEF\u5F84`, config[key("codex_bin")], (value) => set(key("codex_bin"), value))) : null,
+          row("Base URL", input(`${name} Base URL`, config[key("base_url")], (value) => set(key("base_url"), value), { type: "url" })),
+          row("API Key", input(`${name} API Key`, config[key("api_key")], (value) => set(key("api_key"), value), { type: "password", autoComplete: "new-password", placeholder: "\u7559\u7A7A\u4FDD\u7559\u5DF2\u4FDD\u5B58\u5BC6\u94A5" })),
+          ...headers.map(([header, value], index) => row(`Header ${index + 1}`, h(
             r,
             "div",
             { className: "oc-header-row", key: index },
-            input(`${label} Header ${index + 1} \u540D\u79F0`, name, (next) => set(key("http_headers"), Object.fromEntries(headers.map((row, i) => i === index ? [next, row[1]] : row)))),
-            input(`${label} Header ${index + 1} \u503C`, value, (next) => set(key("http_headers"), Object.fromEntries(headers.map((row, i) => i === index ? [row[0], next] : row))), { type: "password" }),
-            h2(r, "button", { className: "oc-button", type: "button", onClick: () => set(key("http_headers"), Object.fromEntries(headers.filter((_, i) => i !== index))) }, "\u79FB\u9664")
-          )),
-          h2(r, "button", { className: "oc-button", type: "button", onClick: () => set(key("http_headers"), { ...config[key("http_headers")], [`X-Custom-${headers.length + 1}`]: "" }) }, `${label} \u6DFB\u52A0 Header`)
-        )
+            input(`${name} Header ${index + 1} \u540D\u79F0`, header, (next) => set(key("http_headers"), Object.fromEntries(headers.map((item, i) => i === index ? [next, item[1]] : item)))),
+            input(`${name} Header ${index + 1} \u503C`, value, (next) => set(key("http_headers"), Object.fromEntries(headers.map((item, i) => i === index ? [item[0], next] : item))), { type: "password" }),
+            h(r, "button", { className: "oc-text-button", type: "button", disabled, onClick: () => set(key("http_headers"), Object.fromEntries(headers.filter((_, i) => i !== index))) }, "\u79FB\u9664")
+          ))),
+          h(r, "button", { className: "oc-text-button", type: "button", disabled, onClick: () => set(key("http_headers"), { ...config[key("http_headers")], [`X-Custom-${headers.length + 1}`]: "" }) }, "\u6DFB\u52A0 Header")
+        ) : null
       );
     }),
-    h2(
+    h(
       r,
-      "fieldset",
-      { className: "oc-settings-role", disabled },
-      h2(r, "legend", null, "\u7F16\u6392\u4E0E\u538B\u7F29"),
-      h2(r, "label", { className: "oc-setting-field" }, h2(r, "input", { type: "checkbox", checked: config.auto_compact_enabled, onChange: (e) => set("auto_compact_enabled", e.target.checked) }), "\u81EA\u52A8\u538B\u7F29"),
-      input("\u538B\u7F29\u89E6\u53D1\u9608\u503C (%)", Math.round(config.auto_compact_threshold * 100), (value) => set("auto_compact_threshold", Number(value) / 100), { type: "number", min: 40, max: 95 }),
-      input("\u4E0A\u4E0B\u6587\u7A97\u53E3 Token \u4E0A\u9650", config.context_window_tokens, (value) => set("context_window_tokens", Number(value)), { type: "number", min: 1024, max: 2e6 }),
-      select("\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F", config.planApprovalMode, [["auto", "Auto"], ["review", "Review"]], (value) => set("planApprovalMode", value))
+      "section",
+      { className: "oc-settings-card", "aria-label": "\u7F16\u6392\u4E0E\u81EA\u52A8\u538B\u7F29" },
+      h(r, "h3", null, "\u7F16\u6392\u4E0E\u81EA\u52A8\u538B\u7F29"),
+      row("\u81EA\u52A8\u538B\u7F29", h(r, "button", { className: "oc-switch", role: "switch", "aria-label": "\u81EA\u52A8\u538B\u7F29", "aria-checked": config.auto_compact_enabled, type: "button", disabled, onClick: () => set("auto_compact_enabled", !config.auto_compact_enabled) }, h(r, "span"))),
+      row("\u89E6\u53D1\u9608\u503C", h(r, "div", { className: "oc-unit-input" }, input("\u89E6\u53D1\u9608\u503C", Math.round(config.auto_compact_threshold * 100), (value) => set("auto_compact_threshold", Number(value) / 100), { type: "number", min: 40, max: 95, required: true }), h(r, "span", null, "%"))),
+      row("\u4E0A\u4E0B\u6587\u4E0A\u9650", h(r, "div", { className: "oc-unit-input" }, input("\u4E0A\u4E0B\u6587\u4E0A\u9650", config.context_window_tokens, (value) => set("context_window_tokens", Number(value)), { type: "number", min: 1024, max: 2e6, required: true }), h(r, "span", null, "Token"))),
+      row("\u9ED8\u8BA4\u5BA1\u6279\u6A21\u5F0F", Segments(r, "\u9ED8\u8BA4\u5BA1\u6279\u6A21\u5F0F", config.planApprovalMode, [["auto", "Auto"], ["review", "Review"]], (value) => set("planApprovalMode", value), disabled))
     )
   );
 }
@@ -565,20 +126,37 @@ function createSettings(ctx, runtime) {
   return function Settings() {
     const [config, setConfig] = r.useState(null);
     const [catalog, setCatalog] = r.useState([]);
+    const [catalogMessage, setCatalogMessage] = r.useState("\u6B63\u5728\u8BFB\u53D6\u5BBF\u4E3B catalog\u2026");
     const [message, setMessage] = r.useState("");
     const [busy, setBusy] = r.useState(false);
     const mounted = r.useRef(false);
     r.useEffect(() => {
       let alive = true;
       mounted.current = true;
-      Promise.all([runtime.exportConfig(), ctx.workspace.getMetadata().then((meta) => runtime.catalog(meta.path))]).then(([text, entries]) => {
-        if (alive) {
-          setConfig(JSON.parse(text));
-          setCatalog(entries);
+      const loadConfig = async () => {
+        try {
+          await runtime.refreshConfig();
+          const text = await runtime.exportConfig();
+          if (alive) setConfig(JSON.parse(text));
+        } catch (error) {
+          if (alive) setMessage(`\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25\uFF1A${error.message}`);
         }
-      }).catch((error) => {
-        if (alive) setMessage(error.message);
-      });
+      };
+      const loadCatalog = async () => {
+        try {
+          const meta = await ctx.workspace.getMetadata();
+          if (!meta?.path) throw new Error("\u5F53\u524D\u5DE5\u4F5C\u533A\u8DEF\u5F84\u4E3A\u7A7A\uFF0C\u65E0\u6CD5\u8BF7\u6C42 catalog\u3002");
+          const entries = await runtime.catalog(meta.path);
+          if (alive) {
+            setCatalog(entries);
+            setCatalogMessage("");
+          }
+        } catch (error) {
+          if (alive) setCatalogMessage(`\u5BBF\u4E3B catalog \u8BFB\u53D6\u5931\u8D25\uFF1A${error.message}`);
+        }
+      };
+      void loadConfig();
+      void loadCatalog();
       return () => {
         alive = false;
         mounted.current = false;
@@ -597,70 +175,122 @@ function createSettings(ctx, runtime) {
         if (mounted.current) setBusy(false);
       }
     };
-    return h2(
+    return h(
       r,
       "form",
       { className: "oc-settings", onSubmit: save },
-      config ? SettingsFields(r, config, setConfig, busy, catalog) : h2(r, "p", null, message ? "\u8BBE\u7F6E\u4E0E\u5BBF\u4E3B\u6E20\u9053\u8BFB\u53D6\u5931\u8D25\u3002" : "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u4E0E\u5BBF\u4E3B\u6E20\u9053\u2026"),
-      h2(r, "button", { className: "oc-button oc-button-primary", type: "submit", disabled: !config || busy }, "\u4FDD\u5B58\u8BBE\u7F6E"),
-      message ? h2(r, "p", { role: "status", className: "oc-code" }, message) : null
+      config ? SettingsFields(r, config, setConfig, busy, catalog, catalogMessage) : h(r, "p", null, message || "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026"),
+      h(
+        r,
+        "div",
+        { className: "oc-settings-footer" },
+        h(r, "span", { className: "oc-muted", role: "status" }, message),
+        h(r, "button", { className: "oc-button oc-button-primary", type: "submit", disabled: !config || busy }, busy ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u8BBE\u7F6E")
+      )
     );
   };
 }
 
 // src/ui/capsule.js
-var h3 = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
+var h2 = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
+var roles = ["planner", "executor"];
+var configured = (state) => roles.every((role) => Boolean(state.providers?.[role]?.model));
+var phases = { idle: "\u7A7A\u95F2", planning: "\u89C4\u5212\u4E2D", executing: "\u6267\u884C\u4E2D", escalated: "\u89C4\u5212\u4E2D", awaiting_plan_approval: "\u5F85\u5BA1\u6279", paused: "\u5DF2\u6682\u505C", complete: "\u5DF2\u5B8C\u6210", cancelled: "\u5DF2\u53D6\u6D88", error: "\u5F02\u5E38" };
+var tokens = (value) => value >= 1e3 ? `${(value / 1e3).toFixed(1)}k` : String(value);
+function statusDot(r, active = false) {
+  return h2(r, "svg", { className: active ? "oc-dot oc-dot-active" : "oc-dot", width: 14, height: 14, viewBox: "0 0 14 14", "aria-hidden": true }, h2(r, "circle", { cx: 7, cy: 7, r: 3, fill: "currentColor" }));
+}
+function capsuleLabel(state) {
+  if (!configured(state)) return "OC \xB7 \u672A\u914D\u7F6E";
+  if (state.phase === "planning" || state.phase === "escalated") return "OC \xB7 \u89C4\u5212\u4E2D";
+  if (state.phase === "executing") {
+    const steps = state.artifact?.steps ?? [];
+    const index = steps.findIndex((step) => step.status === "in_progress");
+    const current = index >= 0 ? index + 1 : Math.min(steps.length, steps.filter((step) => step.status === "completed").length + 1);
+    return `OC \xB7 \u6267\u884C\u4E2D${steps.length ? ` ${current}/${steps.length}` : ""}`;
+  }
+  if (["awaiting_plan_approval", "paused", "error"].includes(state.phase)) return `OC \xB7 ${phases[state.phase]}`;
+  const ratio = Math.max(0, ...roles.concat("shared").map((scope) => state.contextMetrics?.[scope]?.ratio ?? 0));
+  return ratio > 0 ? `OC \xB7 ${Math.round(ratio * 100)}%` : "OC";
+}
 function compactView(r, state, actions, busy = false, popoverProps = {}) {
   const metrics = state.contextMetrics ?? {};
   const steps = state.artifact?.steps ?? [];
-  const usage = ["planner", "executor"].reduce((sum, role) => {
+  const ready = configured(state);
+  const usage = roles.reduce((sum, role) => {
     for (const field of Object.keys(sum)) sum[field] += state.usage?.[role]?.[field] ?? 0;
     return sum;
   }, { input_tokens: 0, total_tokens: 0, cached_input_tokens: 0 });
-  return h3(
+  return h2(
     r,
     "div",
     { className: "oc-popover", role: "dialog", "aria-label": "OC \u7F16\u6392\u4FE1\u606F", ...popoverProps },
-    h3(
+    h2(
       r,
       "header",
       { className: "oc-head" },
-      h3(r, "strong", null, state.uiPhase ?? state.phase ?? "idle"),
-      h3(r, "button", { className: "oc-button", type: "button", "aria-label": "\u6253\u5F00 OC \u8BBE\u7F6E", onClick: actions.settings }, "\u2699\uFE0F")
+      h2(r, "div", { className: "oc-phase" }, statusDot(r, ready && ["planning", "executing", "escalated"].includes(state.phase)), h2(r, "strong", null, "OC"), h2(r, "span", { className: "oc-muted" }, phases[state.phase] ?? state.phase)),
+      h2(
+        r,
+        "div",
+        { className: "oc-head-actions" },
+        Segments(r, "\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F", state.planApprovalMode ?? "auto", [["auto", "Auto"], ["review", "Review"]], actions.mode, busy),
+        h2(
+          r,
+          "button",
+          { className: "oc-icon-button", type: "button", "aria-label": "\u6253\u5F00 OC \u8BBE\u7F6E", onClick: actions.settings },
+          h2(
+            r,
+            "svg",
+            { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+            h2(r, "path", { d: "m9 3-.6 2.3-2 .9-2.1-.6-2 3.4L4 10.7v2.6l-1.7 1.7 2 3.4 2.1-.6 2 .9L9 21h4l.6-2.3 2-.9 2.1.6 2-3.4-1.7-1.7v-2.6L19.7 9l-2-3.4-2.1.6-2-.9L13 3Z" }),
+            h2(r, "circle", { cx: 11, cy: 12, r: 3 })
+          )
+        )
+      )
     ),
-    state.configurationError ? h3(r, "div", { role: "alert", className: "oc-error" }, state.configurationError) : null,
-    ...["planner", "executor"].map((role) => {
-      const provider = state.providers?.[role] ?? {};
-      return h3(r, "div", { key: role, className: "oc-code" }, `${role === "planner" ? "Planner" : "Executor"}: ${provider.engine || provider.protocol || "\u8BFB\u53D6\u4E2D"}${provider.providerId ? " \xB7 " + provider.providerId : ""} \xB7 ${provider.model || "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u9009\u62E9\u6A21\u578B"} [${reasonLabel(provider.reasoning)}]`);
-    }),
-    ...[["shared", "Shared \u5171\u4EAB"], ["planner", "Planner"], ["executor", "Executor"]].map(([scope, label]) => {
+    state.configurationError ? h2(r, "div", { role: "alert", className: "oc-error" }, state.configurationError) : null,
+    ready ? h2(r, "div", { className: "oc-models" }, ...roles.map((role) => {
+      const provider = state.providers[role];
+      const channel = provider.providerLabel || provider.providerId || provider.engine || provider.protocol;
+      return h2(
+        r,
+        "div",
+        { key: role, className: "oc-model-row" },
+        h2(r, "span", { className: "oc-muted" }, role === "planner" ? "Planner" : "Executor"),
+        h2(r, "span", { className: "oc-model-value", title: `${channel} \xB7 ${provider.model} [${reasonLabel(provider.reasoning)}]` }, `${channel} \xB7 ${provider.modelLabel || provider.model} [${reasonLabel(provider.reasoning)}]`)
+      );
+    })) : h2(r, "div", { className: "oc-guide" }, h2(r, "span", null, "\u5C1A\u672A\u914D\u7F6E\u7F16\u6392\u6A21\u578B"), h2(r, "button", { type: "button", className: "oc-text-button", onClick: actions.settings }, "\u524D\u5F80\u8BBE\u7F6E")),
+    ...ready ? [["shared", "Shared"], ["planner", "Planner"], ["executor", "Executor"]].map(([scope, label]) => {
       const item = metrics[scope] ?? {};
       const ratio = item.ratio ?? 0;
-      return h3(
+      return h2(
         r,
         "div",
         { key: scope, className: "oc-meter" },
-        h3(r, "div", { className: "oc-meter-label" }, h3(r, "span", null, label), h3(r, "span", null, `\u2248${item.estimatedTokens ?? 0} Token \xB7 ${(ratio * 100).toFixed(1)}% \xB7 \u538B\u7F29 ${item.compactionCount ?? 0} \u6B21`)),
-        h3(r, "progress", { value: Math.min(1, ratio), max: 1, "aria-label": `${label} \u4E0A\u4E0B\u6587\u5360\u6BD4` }),
-        h3(r, "small", { className: "oc-muted" }, `${item.characters ?? 0} \u5B57\u7B26${item.actualTokens == null ? "" : ` \xB7 \u6700\u8FD1\u63A5\u53E3\u8F93\u5165 ${item.actualTokens} Token`}`)
+        h2(r, "div", { className: "oc-meter-label" }, h2(r, "span", null, label), h2(r, "span", { className: "oc-muted" }, `${tokens(item.estimatedTokens ?? 0)} \xB7 ${Math.round(ratio * 100)}%${item.compactionCount ? ` \xB7 \u538B\u7F29 ${item.compactionCount} \u6B21` : ""}`)),
+        h2(
+          r,
+          "div",
+          { className: "oc-bar", role: "progressbar", "aria-label": `${label} \u4E0A\u4E0B\u6587\u5360\u6BD4`, "aria-valuenow": Math.round(ratio * 100), "aria-valuemin": 0, "aria-valuemax": 100 },
+          h2(r, "div", { className: "oc-bar-fill", style: { width: `${Math.max(0, Math.min(100, ratio * 100))}%` } })
+        )
       );
-    }),
-    metrics.compactionPending ? h3(r, "small", { role: "status", className: "oc-muted" }, "\u538B\u7F29\u5DF2\u6392\u961F\uFF0C\u5C06\u5728\u5F53\u524D\u6A21\u578B/\u5DE5\u5177\u56DE\u5408\u7ED3\u675F\u540E\u6267\u884C\u3002") : null,
-    h3(
+    }) : [],
+    ready ? h2(
       r,
       "div",
-      { className: "oc-actions" },
-      h3(r, "button", { className: "oc-button", type: "button", disabled: busy || metrics.compactionPending, onClick: actions.compress }, "\u7ACB\u5373\u538B\u7F29"),
-      h3(r, "span", null, `Plan ${steps.filter((step) => step.status === "completed").length}/${steps.length}`),
-      h3(
-        r,
-        "select",
-        { className: "oc-input oc-mode", "aria-label": "\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F", value: state.planApprovalMode ?? "auto", disabled: busy, onChange: (e) => actions.mode(e.target.value) },
-        h3(r, "option", { value: "auto" }, "Auto"),
-        h3(r, "option", { value: "review" }, "Review")
-      )
-    ),
-    h3(r, "small", { className: "oc-muted" }, `\u7D2F\u8BA1 ${usage.total_tokens} Token \xB7 \u7F13\u5B58 ${usage.cached_input_tokens} (${usage.input_tokens ? (usage.cached_input_tokens / usage.input_tokens * 100).toFixed(1) : "0.0"}%)`)
+      { className: "oc-compress" },
+      metrics.compactionPending ? h2(r, "small", { role: "status", className: "oc-muted" }, "\u538B\u7F29\u5DF2\u6392\u961F") : null,
+      h2(r, "button", { className: "oc-text-button", type: "button", disabled: busy || metrics.compactionPending, onClick: actions.compress }, "\u7ACB\u5373\u538B\u7F29")
+    ) : null,
+    h2(
+      r,
+      "footer",
+      { className: "oc-footer oc-muted" },
+      h2(r, "span", null, `Plan ${steps.filter((step) => step.status === "completed").length}/${steps.length}`),
+      h2(r, "span", null, `\u7D2F\u8BA1 ${usage.total_tokens} Token \xB7 \u7F13\u5B58 ${usage.input_tokens ? Math.round(usage.cached_input_tokens / usage.input_tokens * 100) : 0}%`)
+    )
   );
 }
 function openNativePopover(element, trigger, viewport) {
@@ -686,55 +316,87 @@ function createCapsule(ctx, runtime) {
     const [state, setState] = r.useState({ phase: "idle" });
     const [open, setOpen] = r.useState(false);
     const [error, setError] = r.useState("");
+    const lastError = r.useRef("");
     const [busy, setBusy] = r.useState(false);
     const controller = r.useRef(null);
     const mounted = r.useRef(false);
     const trigger = r.useRef(null);
     const popover = r.useRef(null);
+    const lastState = r.useRef("");
+    const reportError = (message) => {
+      if (message !== lastError.current) {
+        lastError.current = message;
+        setError(message);
+      }
+    };
     r.useEffect(() => {
-      const element = popover.current;
-      if (!open) {
-        if (typeof element?.hidePopover === "function") element.hidePopover();
-        return;
-      }
-      try {
-        return openNativePopover(element, trigger.current, window);
-      } catch (failure) {
-        setError(failure.message);
-        setOpen(false);
-      }
+      if (!open) return;
+      return openNativePopover(popover.current, trigger.current, window);
     }, [open]);
     r.useEffect(() => {
-      let alive = true, path2 = null, timer, unsubscribe;
+      let alive = true, path2, generation = 0, unsubscribe;
       mounted.current = true;
-      const refresh = async () => {
-        try {
-          const metadata = await ctx.workspace.getMetadata();
-          if (!alive) return;
-          if (!metadata?.path) throw new Error("\u5F53\u524D\u5DE5\u4F5C\u533A\u8DEF\u5F84\u4E0D\u53EF\u7528\u3002");
-          if (metadata.path !== path2) {
-            unsubscribe?.();
-            controller.current?.dispose();
-            path2 = metadata.path;
-            const lease = runtime.acquireController({ workspacePath: path2 });
-            controller.current = lease;
-            unsubscribe = lease.engine.subscribe((next) => {
-              if (alive) setState(next);
-            });
-            await lease.ready();
-            if (alive) setError("");
-          }
-        } catch (failure) {
-          if (alive) setError(failure.message);
-        } finally {
-          if (alive) timer = setTimeout(refresh, 1500);
+      const publish = (next) => {
+        if (!alive) return;
+        const fingerprint = JSON.stringify(next);
+        if (fingerprint !== lastState.current) {
+          lastState.current = fingerprint;
+          setState(next);
         }
       };
+      const refresh = async () => {
+        const request = ++generation;
+        try {
+          const metadata = await ctx.workspace.getMetadata();
+          if (!alive || request !== generation) return;
+          const nextPath = metadata?.path || null;
+          if (nextPath === path2) {
+            if (path2) reportError("");
+            return;
+          }
+          unsubscribe?.();
+          unsubscribe = null;
+          controller.current?.dispose();
+          controller.current = null;
+          path2 = nextPath;
+          if (!path2) {
+            publish({ phase: "idle" });
+            throw new Error("\u5F53\u524D\u5DE5\u4F5C\u533A\u8DEF\u5F84\u4E0D\u53EF\u7528\u3002");
+          }
+          const lease = runtime.acquireController({ workspacePath: path2 });
+          controller.current = lease;
+          unsubscribe = lease.engine.subscribe(publish);
+          const next = await lease.ready();
+          if (alive && request === generation) {
+            publish(next);
+            reportError("");
+          }
+        } catch (failure) {
+          if (alive && request === generation) reportError(failure.message);
+        }
+      };
+      const configChanged = async (event) => {
+        if (event?.pluginId !== ctx.pluginId || !controller.current) return;
+        const lease = controller.current;
+        try {
+          const next = await lease.ready();
+          if (alive && controller.current === lease) {
+            publish(next);
+            reportError("");
+          }
+        } catch (failure) {
+          if (alive && controller.current === lease) reportError(failure.message);
+        }
+      };
+      const sessionListener = ctx.events.on("session://activated", refresh);
+      const configListener = ctx.events.on("plugin-config://changed", configChanged);
       void refresh();
       return () => {
         alive = false;
         mounted.current = false;
-        clearTimeout(timer);
+        generation++;
+        sessionListener();
+        configListener();
         unsubscribe?.();
         controller.current?.dispose();
         controller.current = null;
@@ -742,30 +404,39 @@ function createCapsule(ctx, runtime) {
     }, []);
     const act = async (callback) => {
       setBusy(true);
-      setError("");
+      reportError("");
       try {
         await callback();
       } catch (failure) {
-        if (mounted.current) setError(failure.message);
+        if (mounted.current) reportError(failure.message);
       } finally {
         if (mounted.current) setBusy(false);
       }
     };
-    const ratio = Math.max(0, ...Object.values(state.contextMetrics ?? {}).filter((item) => item && typeof item === "object").map((item) => item.ratio ?? 0));
-    return h3(
+    const toggle = () => {
+      if (!open) void act(() => runtime.refreshConfig());
+      setOpen((prior) => !prior);
+    };
+    return h2(
       r,
       "div",
       { className: "oc-capsule-anchor", onKeyDown: (e) => {
         if (e.key === "Escape") setOpen(false);
       } },
-      h3(r, "button", { className: "oc-capsule", ref: trigger, type: "button", "aria-label": "OC \u7F16\u6392\u72B6\u6001", "aria-expanded": open, onClick: () => setOpen((prior) => !prior) }, `OC${state.configurationError || error ? " \u26A0" : ""} \xB7 ${state.uiPhase ?? state.phase} \xB7 ${(ratio * 100).toFixed(0)}%`),
-      compactView(r, state, { settings: () => ctx.ui.openSettings("oc-orchestrator"), compress: () => act(() => {
-        if (!controller.current) throw new Error("\u5DE5\u4F5C\u533A\u63A7\u5236\u5668\u5C1A\u672A\u5C31\u7EEA\u3002");
-        return controller.current.compress();
-      }), mode: (mode) => act(() => controller.current.setPlanApprovalMode(mode)) }, busy, { ref: popover, popover: "auto", onToggle: (e) => {
+      h2(r, "button", { className: "oc-capsule", ref: trigger, type: "button", "aria-label": "OC \u7F16\u6392\u72B6\u6001", "aria-expanded": open, onClick: toggle }, statusDot(r, configured(state) && ["planning", "executing", "escalated"].includes(state.phase)), capsuleLabel(state)),
+      compactView(r, { ...state, configurationError: error || state.configurationError }, {
+        settings: () => ctx.ui.openSettings("oc-orchestrator"),
+        compress: () => act(() => {
+          if (!controller.current) throw new Error("\u5DE5\u4F5C\u533A\u63A7\u5236\u5668\u5C1A\u672A\u5C31\u7EEA\u3002");
+          return controller.current.compress();
+        }),
+        mode: (mode) => act(() => {
+          if (!controller.current) throw new Error("\u5DE5\u4F5C\u533A\u63A7\u5236\u5668\u5C1A\u672A\u5C31\u7EEA\u3002");
+          return controller.current.setPlanApprovalMode(mode);
+        })
+      }, busy, { ref: popover, popover: "auto", onToggle: (e) => {
         if (e.newState === "closed") setOpen(false);
-      } }),
-      error ? h3(r, "span", { className: "oc-error", role: "alert" }, error) : null
+      } })
     );
   };
 }
@@ -858,15 +529,16 @@ async function completeHostAgent(ctx, config, completion, { signal } = {}) {
   const entries = validateAgentCatalog(await ctx.agent.catalog(config.workspacePath));
   const channel = entries.find((e) => e.engine === config.agent_engine);
   if (!channel?.available) throw new Error("\u9009\u5B9A\u7684\u5BBF\u4E3B CLI \u6E20\u9053\u5F53\u524D\u4E0D\u53EF\u7528\u3002");
-  if (!channel.readOnly) throw new Error("\u8BE5\u5BBF\u4E3B CLI \u4E0D\u652F\u6301 readOnly\uFF1B\u65E0\u6CD5\u4FDD\u8BC1 Planner \u53EA\u8BFB\u53CA OC \u5DE5\u5177\u5BA1\u6279\uFF0C\u7981\u6B62\u542F\u52A8\u3002");
-  if (!channel.providers.some((p) => p.id === config.provider_id)) throw new Error("\u9009\u5B9A\u7684\u5BBF\u4E3B\u6E20\u9053\u5DF2\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002");
-  if (!channel.models.some((m) => m.id === config.model && (!m.provider || m.provider === config.provider_id))) throw new Error("\u9009\u5B9A\u6A21\u578B\u4E0D\u5C5E\u4E8E\u5F53\u524D\u5BBF\u4E3B\u6E20\u9053\u3002");
+  if (config.role === "planner" && !channel.readOnly) throw new Error("\u8BE5\u5BBF\u4E3B CLI \u4E0D\u652F\u6301 readOnly\uFF1BPlanner \u9700\u8981\u53EA\u8BFB\u5F15\u64CE\u3002");
+  if (!(channel.providers.length === 0 && config.provider_id === "") && !channel.providers.some((p) => p.id === config.provider_id)) throw new Error("\u9009\u5B9A\u7684\u5BBF\u4E3B\u6E20\u9053\u5DF2\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002");
+  const models = channel.models.filter((m) => !m.provider || m.provider === config.provider_id);
+  if (!models.some((m) => m.id === config.model && m.available !== false)) throw new Error("\u9009\u5B9A\u6A21\u578B\u4E0D\u5C5E\u4E8E\u5F53\u524D\u5BBF\u4E3B\u6E20\u9053\u3002");
   signal?.throwIfAborted();
   const requestId = globalThis.crypto.randomUUID().replaceAll("-", "");
   const runId = `pa-${ctx.pluginId}-${requestId}`;
   const prompt = [
     completion.system,
-    "You are an OC model worker, physically read-only. Never execute project code or mutate the workspace through native tools. All OC tools, including writes, tests and plan progress, MUST be requested as JSON for OC to approve and execute.",
+    `You are an OC ${config.role} model worker.${channel.readOnly ? " Native tools are read-only." : ""} All OC tools, including writes, tests and plan progress, MUST be requested as JSON for OC to approve and execute.`,
     'Return exactly one JSON object: {"text":"your response (including any phase-specific JSON as a string)","toolCalls":[{"id":"unique-id","name":"listed OC tool","input":{}}]}. For tool calls use only the supplied schemas. Do not use Markdown fences.',
     `OC tool schemas: ${JSON.stringify(completion.tools)}`,
     `OC conversation: ${JSON.stringify(completion.messages)}`
@@ -939,7 +611,7 @@ async function completeHostAgent(ctx, config, completion, { signal } = {}) {
       workspacePath: config.workspacePath,
       model: config.model,
       providerId: config.provider_id,
-      readOnly: true,
+      readOnly: channel.readOnly,
       requestId
     }).then((result) => {
       if (result.runId !== runId) finish(new Error("\u5BBF\u4E3B Agent runId \u4E0E\u8BF7\u6C42\u4E0D\u5339\u914D\u3002"));
@@ -2525,7 +2197,7 @@ ${this._compactHandoff("Executor resume")}` : ""
       diffDigest: this.state.diffDigest ?? this.state.diffSummary,
       diffPreview: safeSummary(diff, previewLimit),
       diffPreviewTruncated: diff.length > previewLimit,
-      reviewInstruction: diff.length > previewLimit ? "Diff preview is truncated. Use your provider's read-only file, search and directory inspection tools to inspect changedFiles in the workspace before approving; the full captured diff remains in the OC panel." : "Inspect the diff and verification results before approving.",
+      reviewInstruction: diff.length > previewLimit ? "Diff preview is truncated. Use your provider's read-only file, search and directory inspection tools to inspect changedFiles in the workspace before approving; the full captured diff remains in the runtime snapshot." : "Inspect the diff and verification results before approving.",
       diffDirty: this.state.diffDirty,
       diffCaptured: this.state.diffCaptured,
       diffMetadata: this.state.diffMetadata,
@@ -2630,9 +2302,9 @@ ${this._compactHandoff("Executor resume")}` : ""
   }
   _recordContextUsage(role, result) {
     const frame = this.contextFrames[role];
-    const tokens = result?.usage?.input_tokens;
-    if (frame && Number.isSafeInteger(tokens) && tokens >= 0) {
-      frame.actualTokens = tokens;
+    const tokens2 = result?.usage?.input_tokens;
+    if (frame && Number.isSafeInteger(tokens2) && tokens2 >= 0) {
+      frame.actualTokens = tokens2;
       frame.actualRequest = JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools });
     }
     this._emit();
@@ -3891,7 +3563,7 @@ function addUsage(total, payload, protocol) {
   const usage = payload.usage ?? (protocol === "Gemini" ? payload.usageMetadata : void 0);
   if (usage == null) return;
   if (!isPlainObject(usage)) throw new TypeError(`${protocol} response usage must be an object.`);
-  const tokens = (value, field) => {
+  const tokens2 = (value, field) => {
     if (value == null) return 0;
     if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`${protocol} usage.${field} must be a non-negative integer.`);
     return value;
@@ -3901,18 +3573,18 @@ function addUsage(total, payload, protocol) {
   if (inputDetails != null && !isPlainObject(inputDetails)) {
     throw new TypeError(`${protocol} usage input token details must be an object.`);
   }
-  const cacheRead = protocol === "Gemini" ? tokens(usage.cachedContentTokenCount, "cachedContentTokenCount") : protocol === "Anthropic" ? tokens(usage.cache_read_input_tokens, "cache_read_input_tokens") : tokens(inputDetails?.cached_tokens, "cached_tokens");
-  const cacheCreation = protocol === "Anthropic" ? tokens(usage.cache_creation_input_tokens, "cache_creation_input_tokens") : 0;
+  const cacheRead = protocol === "Gemini" ? tokens2(usage.cachedContentTokenCount, "cachedContentTokenCount") : protocol === "Anthropic" ? tokens2(usage.cache_read_input_tokens, "cache_read_input_tokens") : tokens2(inputDetails?.cached_tokens, "cached_tokens");
+  const cacheCreation = protocol === "Anthropic" ? tokens2(usage.cache_creation_input_tokens, "cache_creation_input_tokens") : 0;
   const hasCacheStats = protocol === "Gemini" ? Object.hasOwn(usage, "cachedContentTokenCount") : protocol === "Anthropic" ? Object.hasOwn(usage, "cache_read_input_tokens") || Object.hasOwn(usage, "cache_creation_input_tokens") : Object.hasOwn(inputDetails ?? {}, "cached_tokens");
   const reportedInput = protocol === "Gemini" ? usage.promptTokenCount ?? usage.inputTokenCount : openAI ? usage.prompt_tokens ?? usage.input_tokens : usage.input_tokens;
-  const baseInput = tokens(reportedInput, "input_tokens");
+  const baseInput = tokens2(reportedInput, "input_tokens");
   const input = protocol === "Anthropic" ? baseInput + cacheRead + cacheCreation : baseInput;
-  const output = tokens(
+  const output = tokens2(
     protocol === "Gemini" ? usage.candidatesTokenCount ?? usage.outputTokenCount : openAI ? usage.completion_tokens ?? usage.output_tokens : usage.output_tokens,
     "output_tokens"
   );
   const reportedTotal = protocol === "Gemini" ? usage.totalTokenCount : openAI ? usage.total_tokens : void 0;
-  const sum = reportedTotal != null ? tokens(reportedTotal, "total_tokens") : input + output;
+  const sum = reportedTotal != null ? tokens2(reportedTotal, "total_tokens") : input + output;
   const counters = { input_tokens: input, output_tokens: output, total_tokens: sum };
   if (hasCacheStats) {
     counters.cached_input_tokens = cacheRead;
@@ -4791,10 +4463,11 @@ function createConfigStore(ctx, { onChange = () => {
   }
   function commit(next) {
     assertActive2();
+    const changed = loadError !== null || JSON.stringify(config) !== JSON.stringify(next);
     config = next;
     loadError = null;
     remember(config);
-    onChange(engineOptions(config));
+    if (changed) onChange(engineOptions(config));
   }
   const refresh = () => {
     const result = enqueue(async () => {
@@ -5623,7 +5296,7 @@ function createEngineToolbox({ ctx, workspacePath, onEvent, assertActive: assert
 var ACTIVE_PHASES = /* @__PURE__ */ new Set(["planning", "executing", "escalated", "awaiting_plan_approval", "paused"]);
 var USAGE_FIELDS = ["input_tokens", "output_tokens", "total_tokens"];
 var emptyUsage2 = () => Object.fromEntries(USAGE_FIELDS.map((field) => [field, 0]));
-function createRuntime(ctx, { settings, settingsPollMs = 2e3 } = {}) {
+function createRuntime(ctx, { settings } = {}) {
   let disposed = false;
   let configRevision = 0;
   let configurationError = null;
@@ -5645,33 +5318,6 @@ function createRuntime(ctx, { settings, settingsPollMs = 2e3 } = {}) {
   const configListener = ctx.events.on("plugin-config://changed", (event) => {
     if (!disposed && event?.pluginId === ctx.pluginId && !store.ownsEvent(event)) return store.refresh();
   });
-  let settingsTimer;
-  let settingsFingerprint;
-  if (settings) {
-    const poll = async () => {
-      try {
-        const raw = await settings.read();
-        if (disposed) return;
-        const fingerprint = JSON.stringify(raw);
-        if (fingerprint !== settingsFingerprint) {
-          await store.refresh();
-          settingsFingerprint = fingerprint;
-        }
-      } catch (error) {
-        if (!disposed) {
-          settingsFingerprint = void 0;
-          try {
-            await store.refresh();
-          } catch (refreshError) {
-            console.error("[OC Orchestrator] \u5171\u4EAB\u8BBE\u7F6E\u540C\u6B65\u5931\u8D25", refreshError.message);
-          }
-        }
-      } finally {
-        if (!disposed) settingsTimer = setTimeout(poll, settingsPollMs);
-      }
-    };
-    settingsTimer = setTimeout(poll, settingsPollMs);
-  }
   function createController({ workspacePath, onState, onEvent } = {}) {
     if (disposed) throw new Error("\u63D2\u4EF6\u5DF2\u91CA\u653E\u3002");
     let closed = false;
@@ -5811,7 +5457,6 @@ function createRuntime(ctx, { settings, settingsPollMs = 2e3 } = {}) {
         assertActive2();
         return store.ready().then(() => {
           assertActive2();
-          publish();
           return exposeState(engine.snapshot());
         });
       },
@@ -5902,13 +5547,14 @@ function createRuntime(ctx, { settings, settingsPollMs = 2e3 } = {}) {
     } }),
     async catalog(workspacePath) {
       if (typeof ctx.agent?.catalog !== "function" || typeof ctx.agent?.start !== "function") throw new Error("\u5F53\u524D CC GUI \u7F3A\u5C11 ctx.agent.catalog/start\uFF1BOC \u7981\u6B62\u964D\u7EA7\u3002");
-      return validateAgentCatalog(await ctx.agent.catalog(workspacePath));
+      const entries = validateAgentCatalog(await ctx.agent.catalog(workspacePath));
+      console.info("[OC Orchestrator] agent.catalog", JSON.stringify(entries.map(({ engine, label, available, readOnly: readOnly2, providers, models }) => ({ engine, label, available, readOnly: readOnly2, providers, models }))));
+      return entries;
     },
     refreshConfig: () => store.refresh(),
     dispose() {
       if (disposed) return;
       disposed = true;
-      clearTimeout(settingsTimer);
       configListener();
       try {
         for (const controller of [...controllers]) controller.dispose();
@@ -5922,13 +5568,12 @@ function createRuntime(ctx, { settings, settingsPollMs = 2e3 } = {}) {
 
 // src/plugin/activate.js
 function activate(ctx) {
-  for (const name of ["registerComposerStatusItem", "registerSettingsSection", "openSettings", "registerPanelTab"]) {
+  for (const name of ["registerComposerStatusItem", "registerSettingsSection", "openSettings"]) {
     if (typeof ctx.ui?.[name] !== "function") throw new Error(`CC GUI SDK \u7F3A\u5931 ctx.ui.${name}\uFF1BOC \u65E0\u6CD5\u52A0\u8F7D\u3002`);
   }
   if (typeof ctx.agent?.catalog !== "function" || typeof ctx.agent?.start !== "function") throw new Error("CC GUI SDK \u7F3A\u5931\u5BBF\u4E3B agent \u6E20\u9053\u80FD\u529B\uFF1BOC \u65E0\u6CD5\u52A0\u8F7D\u3002");
   const runtime = createRuntime(ctx, { settings: createSharedSettings(ctx) });
   try {
-    ctx.ui.registerPanelTab({ key: "oc-orchestrator", label: () => "OC \u4EFB\u52A1", component: createPanel(ctx, runtime.acquireController) });
     ctx.ui.registerSettingsSection({ key: "oc-orchestrator", label: () => "OC Orchestrator", component: createSettings(ctx, runtime) });
     ctx.ui.registerComposerStatusItem({ key: "oc-orchestrator", component: createCapsule(ctx, runtime), order: 20 });
   } catch (error) {

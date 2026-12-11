@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { createPanel } from "./index.js";
-export function renderPanel(factory, props = { workspacePath: "F:/project" }, componentFactory = createPanel, extraContext = {}) {
+export function renderComponent(factory, props, componentFactory, extraContext = {}) {
   const slots = [];
   let cursor = 0;
   let dirty = true;
   let tree;
   let disposed = false;
   let lateUpdates = 0;
+  let stateUpdates = 0;
   const effects = [];
   const react = {
     createElement: (type, attributes, ...children) => ({ type, props: attributes ?? {}, children: children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false) }),
@@ -14,6 +14,7 @@ export function renderPanel(factory, props = { workspacePath: "F:/project" }, co
       const index = cursor++;
       slots[index] ??= { value: typeof initial === "function" ? initial() : initial };
       return [slots[index].value, (next) => {
+        stateUpdates += 1;
         if (disposed) { lateUpdates += 1; return; }
         const value = typeof next === "function" ? next(slots[index].value) : next;
         if (!Object.is(value, slots[index].value)) { slots[index].value = value; dirty = true; }
@@ -35,12 +36,12 @@ export function renderPanel(factory, props = { workspacePath: "F:/project" }, co
       }
     },
   };
-  const Panel = componentFactory({ react, ...extraContext }, factory);
+  const Component = componentFactory({ react, ...extraContext }, factory);
   const api = {
     flush() {
       for (let rounds = 0; dirty || effects.length; rounds += 1) {
         assert.ok(rounds < 30, "hook render must converge");
-        if (dirty) { dirty = false; cursor = 0; tree = Panel(props); }
+        if (dirty) { dirty = false; cursor = 0; tree = Component(props); }
         for (const effect of effects.splice(0)) effect();
       }
       return tree;
@@ -72,6 +73,7 @@ export function renderPanel(factory, props = { workspacePath: "F:/project" }, co
       assert.equal(matches.length, 1, `expected button: ${label}`);
       return matches[0];
     },
+    get stateUpdates() { return stateUpdates; },
     get lateUpdates() { return lateUpdates; },
   };
   api.flush();

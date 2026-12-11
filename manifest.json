@@ -8,7 +8,6 @@
   "permissions": [
     "storage",
     "events",
-    "ui:panel-tab",
     "ui:settings-section",
     "network:api.xingchiapi.com",
     "exec:powershell.exe",

@@ -34,7 +34,6 @@ async function until(predicate) {
 function host({ values = configured(), http = () => response({ type: "answer", answer: "ok" }), exec, emit, set } = {}) {
   const data = new Map(Object.entries(values).map(([field, value]) => [`config.${field}`, structuredClone(value)]));
   const events = new Map();
-  const panels = [];
   const sections = [], chips = [];
   const reads = [];
   const writes = [];
@@ -100,54 +99,19 @@ function host({ values = configured(), http = () => response({ type: "answer", a
     react: { createElement() {}, useState() {}, useEffect() {}, useRef() {} },
     workspace: { async getMetadata() { return { path: WORKSPACE }; } },
     agent: { async catalog() { return []; }, async start() { throw new Error('unused'); } },
-    ui: { registerPanelTab(definition) { panels.push(definition); return () => {}; }, registerSettingsSection(def) { sections.push(def); return () => {}; }, registerComposerStatusItem(def) { chips.push(def); return () => {}; }, openSettings() {} },
+    ui: { registerSettingsSection(def) { sections.push(def); return () => {}; }, registerComposerStatusItem(def) { chips.push(def); return () => {}; }, openSettings() {} },
   };
-  return { ctx, data, events, panels, sections, chips, reads, writes, requests, executions, processInvocations, emissions };
+  return { ctx, data, events, sections, chips, reads, writes, requests, executions, processInvocations, emissions };
 }
 
-// Minimal hook host: no React dependency is added; callbacks belong to the real panel.
-function panelHost(ctx) {
-  const slots = [];
-  const effects = [];
-  let cursor = 0;
-  ctx.react = {
-    createElement(type, props, ...children) { return { type, props: props ?? {}, children: children.flat(Infinity).filter((child) => child != null) }; },
-    useState(initial) {
-      const index = cursor++;
-      slots[index] ??= { value: typeof initial === "function" ? initial() : initial };
-      return [slots[index].value, (value) => { slots[index].value = typeof value === "function" ? value(slots[index].value) : value; }];
-    },
-    useRef(initial) { const index = cursor++; slots[index] ??= { current: initial }; return slots[index]; },
-    useEffect(setup, dependencies) {
-      const index = cursor++;
-      if (!slots[index]) { slots[index] = { dependencies }; effects.push({ index, setup }); }
-    },
-  };
-  return {
-    render(component) {
-      cursor = 0;
-      const tree = component({ workspacePath: WORKSPACE });
-      for (const { index, setup } of effects.splice(0)) slots[index].cleanup = setup();
-      return tree;
-    },
-    controller() { return slots.find((slot) => slot.current?.engine?.snapshot && slot.current?.importConfig)?.current; },
-    unmount() { for (const slot of slots) slot.cleanup?.(); },
-  };
-}
-function nodes(tree) {
-  if (!tree || typeof tree !== "object") return [];
-  return [tree, ...(tree.children ?? []).flatMap(nodes)];
-}
-
-test("activate registers the host panel, scopes config events, and removes the subscription", async () => {
+test("activate registers only the two native UI entries, scopes config events, and removes the subscription", async () => {
   const h = host();
   const dispose = activate(h.ctx);
-  assert.equal(h.panels.length, 1);
+  assert.equal(h.sections.length, 1);
+  assert.equal(h.chips.length, 1);
   assert.equal(h.sections[0].key, "oc-orchestrator");
   assert.equal(h.chips[0].key, "oc-orchestrator");
-  assert.equal(h.panels[0].key, "oc-orchestrator");
-  assert.equal(h.panels[0].label(), "OC 任务");
-  assert.equal(typeof h.panels[0].component, "function");
+  assert.equal(typeof h.chips[0].component, "function");
   await tick();
   const count = h.reads.length;
   await h.ctx.events.emit("plugin-config://changed", { pluginId: "another-plugin" });
@@ -166,6 +130,7 @@ test("manifest grants only the configured relay and declares four protocols with
   assert.equal(JSON.stringify(manifest).includes("openminds.one"), false);
   assert.ok(manifest.permissions.includes("exec:codex"));
   assert.equal(manifest.configSchema, undefined, 'native settings replace schema-generated form');
+  assert.deepEqual(manifest.permissions.filter(p => p.startsWith('ui:')).sort(), ['ui:composer-status', 'ui:settings-section']);
   for (const permission of ['ui:composer-status', 'ui:settings-section', 'agent', 'workspace.metadata.read']) assert.ok(manifest.permissions.includes(permission));
 });
 
@@ -226,111 +191,6 @@ test("real providers + engine + toolbox finish with one approval per call and ne
   assert.equal(exposed.includes(EXECUTOR_KEY), false);
   assert.equal(engine.planner, undefined);
   assert.equal(controller.config, undefined);
-});
-
-test("registered lightweight panel submits and approves a complete HTTP workflow", async (t) => {
-  let planning = 0;
-  let executing = 0;
-  const h = host({ http: (request) => {
-    if (request.url.includes("planner.example")) return response(++planning === 1 ? plan() : { type: "complete", summary: "Panel reviewed" });
-    return ++executing === 1 ? response("", [
-      call("panel-write", "write_file", { path: "feature.js", content: "panel change" }),
-      call("panel-check", "run_command", { command: "npm test" }),
-      call("panel-progress", "report_plan_progress", { step_id: "step-1", status: "completed" }),
-      call("panel-diff", "git_diff", {}),
-    ]) : response("Ready for review");
-  } });
-  const renderer = panelHost(h.ctx);
-  const dispose = activate(h.ctx);
-  t.after(() => { renderer.unmount(); dispose(); });
-  const Panel = h.panels[0].component;
-  renderer.render(Panel);
-  await tick();
-  let tree = renderer.render(Panel);
-  assert.equal(nodes(tree).some(node => node.props['aria-label'] === 'JSON 配置编辑器'), false);
-  nodes(tree).find((node) => node.type === "textarea" && node.props["aria-label"] !== "JSON 配置编辑器")
-    .props.onChange({ target: { value: "Implement from the panel" } });
-  tree = renderer.render(Panel);
-  nodes(tree).find((node) => node.type === "form").props.onSubmit({ preventDefault() {} });
-  const controller = renderer.controller();
-  assert.ok(controller?.engine?.snapshot, `controller facade not found: ${JSON.stringify(controller && Object.keys(controller))}`);
-  const approved = new Set();
-  await until(() => {
-    tree = renderer.render(Panel);
-    const state = controller.engine.snapshot();
-    if (state.pendingApproval && !approved.has(state.pendingApproval.id)) {
-      const approvalButton = nodes(tree).find((node) => node.type === "button" && node.children.includes("批准"));
-      assert.ok(approvalButton);
-      approved.add(state.pendingApproval.id);
-      approvalButton.props.onClick();
-    }
-    assert.notEqual(state.phase, "error", JSON.stringify(state.error));
-    return state.phase === "complete";
-  });
-  assert.equal(approved.size, 2);
-  assert.equal(controller.engine.snapshot().artifact.steps[0].status, "completed");
-  assert.equal(JSON.parse(h.requests[0].body).model, "planner-model");
-  assert.equal(JSON.stringify(tree).includes(PLANNER_KEY), false);
-  assert.equal(JSON.stringify(tree).includes(EXECUTOR_KEY), false);
-});
-
-test("panel persists Review/Auto selection and exposes plan approval actions before execution", async (t) => {
-  let planning = 0;
-  let executing = 0;
-  const h = host({
-    values: { ...configured(), planApprovalMode: "review" },
-    http: (request) => request.url.includes("planner.example")
-      ? response(++planning === 1 ? plan() : { type: "complete", summary: "Reviewed" })
-      : ++executing === 1 ? response("", [
-        call("review-check", "run_command", { command: "npm test" }),
-        call("review-progress", "report_plan_progress", { step_id: "step-1", status: "completed" }),
-        call("review-diff", "git_diff", {}),
-      ]) : response("Ready for Planner review"),
-  });
-  const renderer = panelHost(h.ctx);
-  const dispose = activate(h.ctx);
-  t.after(() => { renderer.unmount(); dispose(); });
-  const Panel = h.panels[0].component;
-  renderer.render(Panel);
-  await tick();
-  let tree = renderer.render(Panel);
-  let auto = nodes(tree).find((node) => node.type === "button" && node.children.includes("Auto"));
-  assert.equal(auto.props["aria-pressed"], false);
-  await auto.props.onClick();
-  assert.equal(h.data.get("config.planApprovalMode"), "auto");
-  tree = renderer.render(Panel);
-  let review = nodes(tree).find((node) => node.type === "button" && node.children.includes("Review"));
-  await review.props.onClick();
-  assert.equal(h.data.get("config.planApprovalMode"), "review");
-
-  tree = renderer.render(Panel);
-  nodes(tree).find((node) => node.type === "textarea" && node.props["aria-label"] === "输入任务")
-    .props.onChange({ target: { value: "Implement under plan review" } });
-  tree = renderer.render(Panel);
-  nodes(tree).find((node) => node.type === "form").props.onSubmit({ preventDefault() {} });
-  const controller = renderer.controller();
-  await until(() => Boolean(controller.engine.snapshot().pendingPlanApproval));
-  tree = renderer.render(Panel);
-  assert.ok(nodes(tree).some((node) => node.type === "button" && node.children.includes("批准执行")));
-  assert.ok(nodes(tree).some((node) => node.type === "button" && node.children.includes("打回修改")));
-  assert.equal(h.requests.filter(({ url }) => url.includes("executor.example")).length, 0);
-
-  nodes(tree).find((node) => node.type === "button" && node.children.includes("批准执行")).props.onClick();
-  const approved = new Set();
-  await until(() => {
-    tree = renderer.render(Panel);
-    const state = controller.engine.snapshot();
-    if (state.pendingApproval && !approved.has(state.pendingApproval.id)) {
-      const action = nodes(tree).find((node) => node.type === "button" && node.children.includes("批准"));
-      assert.ok(action);
-      approved.add(state.pendingApproval.id);
-      action.props.onClick();
-    }
-    assert.notEqual(state.phase, "error", JSON.stringify(state.error));
-    return state.phase === "complete";
-  });
-  assert.equal(h.requests.filter(({ url }) => url.includes("executor.example")).length, 2);
-  assert.ok(approved.size > 0);
 });
 
 test("explicit denial never dispatches the denied write to the host", async (t) => {
@@ -806,8 +666,10 @@ test("runtime refuses an unsafe cumulative token sum without publishing partial 
 test('activation reports missing composer or host API before registering any replacement UI', () => {
   const h = host(); delete h.ctx.ui.registerComposerStatusItem;
   assert.throws(() => activate(h.ctx), /缺失 ctx.ui.registerComposerStatusItem/);
-  assert.equal(h.panels.length, 0);
+  assert.equal(h.sections.length, 0);
+  assert.equal(h.chips.length, 0);
   const second = host(); delete second.ctx.agent.catalog;
   assert.throws(() => activate(second.ctx), /缺失宿主 agent/);
-  assert.equal(second.panels.length, 0);
+  assert.equal(second.sections.length, 0);
+  assert.equal(second.chips.length, 0);
 });

@@ -233,7 +233,7 @@ export function roleConfig(config, role) {
   return Object.fromEntries(ROLE_FIELDS.map((field) => [field, config[`${role}_${field}`]]));
 }
 
-/** Private credential store. Only redacted text and nonsecret receipts cross into the panel. */
+/** Private credential store. Only redacted text and nonsecret receipts cross into views. */
 export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}, settings } = {}) {
   let config = defaultConfig();
   let pending = Promise.resolve();
@@ -335,10 +335,11 @@ export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}
   }
   function commit(next) {
     assertActive();
+    const changed = loadError !== null || JSON.stringify(config) !== JSON.stringify(next);
     config = next;
     loadError = null;
     remember(config);
-    onChange(engineOptions(config));
+    if (changed) onChange(engineOptions(config));
   }
   const refresh = () => {
     const result = enqueue(async () => {

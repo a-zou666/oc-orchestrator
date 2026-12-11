@@ -1405,7 +1405,7 @@ export class OrchestratorEngine {
       diffPreview: safeSummary(diff, previewLimit),
       diffPreviewTruncated: diff.length > previewLimit,
       reviewInstruction: diff.length > previewLimit
-        ? "Diff preview is truncated. Use your provider's read-only file, search and directory inspection tools to inspect changedFiles in the workspace before approving; the full captured diff remains in the OC panel."
+        ? "Diff preview is truncated. Use your provider's read-only file, search and directory inspection tools to inspect changedFiles in the workspace before approving; the full captured diff remains in the runtime snapshot."
         : "Inspect the diff and verification results before approving.",
       diffDirty: this.state.diffDirty, diffCaptured: this.state.diffCaptured,
       diffMetadata: this.state.diffMetadata,

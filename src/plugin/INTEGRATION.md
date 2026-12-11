@@ -1,6 +1,6 @@
 # Plugin composition contract
 
-`activate(ctx)` registers the OC panel and returns an idempotent unload disposer.
+`activate(ctx)` registers only the composer capsule and native settings section and returns an idempotent unload disposer.
 HTTP calls use only `ctx.bridge.invoke("plugin_http_request", request)`.
 The root `config.json` is an import template, never a bundled credential source.
 
@@ -11,8 +11,8 @@ The root `config.json` is an import template, never a bundled credential source.
 - `exportConfig(): Promise<string>` containing flat JSON with both API keys blank.
 - `dispose(): void` cancels the engine, invalidates pending approvals and removes subscriptions.
 
-For workspace changes and panel unmount, UI must call **controller.dispose()**
-(not only engine.cancel()). Cancel is a reusable task stop; dispose releases the controller.
+For workspace changes and capsule unmount, UI must release its **controller.dispose()** lease
+(not only engine.cancel()). A workspace lease releases view subscriptions; the runtime retains the controller until plugin unload.
 The plugin unload disposer cancels and disposes every remaining controller.
 
 Imports use the same flat field names as root config.json and can be partial.

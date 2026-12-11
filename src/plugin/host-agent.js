@@ -1,4 +1,4 @@
-/** Host SDK adapter. Native agents remain read-only; all writes use OC's approval pipeline. */
+/** Host SDK adapter. Planner requires readOnly; Executor uses the engine's declared capability. */
 export function validateAgentCatalog(entries) {
   if (!Array.isArray(entries) || entries.some((e) => !e || typeof e.engine !== 'string' ||
       typeof e.available !== 'boolean' || typeof e.readOnly !== 'boolean' ||
@@ -16,14 +16,15 @@ export async function completeHostAgent(ctx, config, completion, { signal } = {}
   const entries = validateAgentCatalog(await ctx.agent.catalog(config.workspacePath));
   const channel = entries.find((e) => e.engine === config.agent_engine);
   if (!channel?.available) throw new Error('选定的宿主 CLI 渠道当前不可用。');
-  if (!channel.readOnly) throw new Error('该宿主 CLI 不支持 readOnly；无法保证 Planner 只读及 OC 工具审批，禁止启动。');
-  if (!channel.providers.some((p) => p.id === config.provider_id)) throw new Error('选定的宿主渠道已不存在，请重新选择。');
-  if (!channel.models.some((m) => m.id === config.model && (!m.provider || m.provider === config.provider_id))) throw new Error('选定模型不属于当前宿主渠道。');
+  if (config.role === 'planner' && !channel.readOnly) throw new Error('该宿主 CLI 不支持 readOnly；Planner 需要只读引擎。');
+  if (!(channel.providers.length === 0 && config.provider_id === '') && !channel.providers.some((p) => p.id === config.provider_id)) throw new Error('选定的宿主渠道已不存在，请重新选择。');
+  const models = channel.models.filter((m) => !m.provider || m.provider === config.provider_id);
+  if (!models.some((m) => m.id === config.model && m.available !== false)) throw new Error('选定模型不属于当前宿主渠道。');
   signal?.throwIfAborted();
   const requestId = globalThis.crypto.randomUUID().replaceAll('-', '');
   const runId = `pa-${ctx.pluginId}-${requestId}`;
   const prompt = [completion.system,
-    'You are an OC model worker, physically read-only. Never execute project code or mutate the workspace through native tools. All OC tools, including writes, tests and plan progress, MUST be requested as JSON for OC to approve and execute.',
+    `You are an OC ${config.role} model worker.${channel.readOnly ? ' Native tools are read-only.' : ''} All OC tools, including writes, tests and plan progress, MUST be requested as JSON for OC to approve and execute.`,
     'Return exactly one JSON object: {"text":"your response (including any phase-specific JSON as a string)","toolCalls":[{"id":"unique-id","name":"listed OC tool","input":{}}]}. For tool calls use only the supplied schemas. Do not use Markdown fences.',
     `OC tool schemas: ${JSON.stringify(completion.tools)}`,
     `OC conversation: ${JSON.stringify(completion.messages)}`].join('\n');
@@ -76,7 +77,7 @@ export async function completeHostAgent(ctx, config, completion, { signal } = {}
     signal?.addEventListener('abort', abort, { once: true });
     timer = setTimeout(() => { void stop(new Error('宿主 Agent 请求超时。')); }, 300000);
     ctx.agent.start({ engine: config.agent_engine, prompt, workspacePath: config.workspacePath,
-      model: config.model, providerId: config.provider_id, readOnly: true, requestId }).then((result) => {
+      model: config.model, providerId: config.provider_id, readOnly: channel.readOnly, requestId }).then((result) => {
       if (result.runId !== runId) finish(new Error('宿主 Agent runId 与请求不匹配。'));
     }, (error) => finish(error));
   });

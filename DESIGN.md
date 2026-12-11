@@ -13,7 +13,7 @@ Evidence checked on 2026-12-11: the official Orchestrator description explicitly
 ## Runtime topology
 
 ```text
-CC GUI panel
+CLI / runtime controller
   -> Orchestrator state machine
       -> Planner HTTP adapter (read-only tool schema + dispatcher allowlist)
       -> Executor HTTP adapter (full tool schema + approval gates)
@@ -21,7 +21,7 @@ CC GUI panel
       -> Tool boundary (workspace-scoped file tools, approved shell, git diff)
 ```
 
-The panel is a view/controller only. The state machine owns transitions and run identity. Provider adapters own protocol serialization and response normalization. Tool execution is behind a phase-aware dispatcher; API-supplied tool names are never invoked directly.
+The CC GUI capsule is a status view; the native settings page edits shared configuration. These are the only two GUI entries. The state machine owns transitions and run identity. Provider adapters own protocol serialization and response normalization. Tool execution is behind a phase-aware dispatcher; API-supplied tool names are never invoked directly.
 
 ## State machine
 
@@ -48,7 +48,7 @@ Malformed JSON, missing steps, or missing verification commands is a visible pro
 
 ### Phase 2: Executor
 
-Executor receives read, write, shell, progress-reporting, and `git_diff` tools. Read/write operations are constrained to the active workspace. Writes and shell commands wait for an explicit panel approval; denial is returned to the Executor as a tool result. The API-provided tool name is checked against the Executor allowlist before dispatch.
+Executor receives read, write, shell, progress-reporting, and `git_diff` tools. Read/write operations are constrained to the active workspace. Writes and shell commands wait for an explicit caller approval; denial is returned to the Executor as a tool result. The API-provided tool name is checked against the Executor allowlist before dispatch.
 
 The Executor marks Artifact steps as `in_progress`, `completed`, or `blocked`. After implementation it reports verification results and requests a final Planner review. Only Planner may mark the run complete after reviewing the plan, progress, and diff/check summaries.
 
@@ -62,7 +62,7 @@ Planner may inspect files through its read-only tools and returns a replacement/
 
 Submitting a message while Executor is active increments the run generation, blocks subsequent tool dispatch, denies unresolved approvals, and queues the message for Planner audit. Before any audit HTTP request, the engine awaits the physical tool tail, records completed or partially failed side effects as dirty even for stale generations, and refreshes the workspace diff. Stale tool results cannot alter the new plan's progress. In-flight HTTP transport may not be cancellable through the host bridge; stale responses cannot dispatch tools. The Planner chooses a direct response/resume decision or produces a revised plan. Completed step content is locked unless explicitly invalidated. Review mode requires user approval of every new plan revision; rejection feedback returns to Planner.
 
-Raw tool/model messages stay in the stage-local transcript. At a bounded tool-round interval, the transcript is replaced with a compact handoff containing the original request, latest plan and statuses, verified/unverified checks, changed-file list, `git diff` digest, and only the newest actionable error. The panel displays that handoff and recent activity, not repeated shell output.
+Raw tool/model messages stay in the stage-local transcript. At a bounded tool-round interval, the transcript is replaced with a compact handoff containing the original request, latest plan and statuses, verified/unverified checks, changed-file list, `git diff` digest, and only the newest actionable error. The runtime exposes that handoff and recent activity to its caller.
 
 ## Provider contract
 
@@ -86,8 +86,8 @@ For `codex_cli`, the CLI owns its internal tools and provider credentials. Plann
 | `src/core/` | State machine, phase transitions, handoffs, interrupt gate | Owns generation IDs and invokes provider/tool interfaces only. |
 | `src/tools/` | Read-only and Executor tool schemas, workspace enforcement, approval | Phase-aware dispatcher; Planner schemas are physically limited to three read tools. |
 | `src/artifacts/` | Plan validation, statuses, context folding, diff digest | Stable Artifact shape passed between phases and rendered by UI. |
-| `src/ui/` | CC GUI panel and approval interactions | Renders state; emits user messages and approval decisions. |
-| `src/plugin/` | CC GUI activation/config wiring and bundle entry | Composes adapters and registers the panel. |
+| `src/ui/` | Composer capsule and native settings | Renders status and edits shared configuration. |
+| `src/plugin/` | CC GUI activation/config wiring and bundle entry | Composes adapters and registers the capsule and settings section. |
 | `tests/` | Provider, isolation, state transition, escalation, interrupt, compaction tests | No live API keys or network required. |
 
 ## Acceptance gates

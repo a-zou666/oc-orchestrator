@@ -7,11 +7,10 @@ CC GUI 可安装插件，实现单会话 Planner / Executor 规划执行闭环�
 ## 安装与配置
 
 1. CC GUI → 插件 → 从本地目录安装 → 选择包含 `manifest.json` 与 `main.js` 的目录。
-2. 点击对话底部、分支选择器旁的 **OC 胶囊**，展开浮层后点击 **⚙** 直达 CC GUI 原生设置页。分别选择 Planner 与 Executor 的渠道、模型和思考强度；只有主动选择自定义连接时才显示协议、Base URL、API Key、自定义 Header。
-3. 点击 **保存设置** 后，胶囊浮层会显示当前生效的渠道、模型和推理档位；原 OC 页签仅保留任务、审批、计划与 Diff。
+2. 点击对话底部、分支选择器旁的 **OC 胶囊**，展开浮层后点击 **齿轮按钮** 直达 CC GUI 原生设置页。分别选择 Planner 与 Executor 的渠道、模型和思考强度；只有主动选择自定义连接时才显示协议、Base URL、API Key、自定义 Header。
+3. 点击 **保存设置** 后，胶囊浮层会显示当前生效的渠道、模型和推理档位。
 4. 设置保存到当前 Windows 用户的 `%USERPROFILE%\.oc-orchestrator\settings.json`，CLI 与 GUI 读取同一份文件。该文件含 API Key 明文；本工具不提供凭据库加密，请仅使用受信任的 Windows 用户账户。留空 API Key 保存时保留已存密钥。
-5. 在 OC 面板发送任务。可切换 **Review / Auto**：Review 模式在每版计划执行前等待“批准执行”，或填写修改意见后“打回修改”；Auto 自动接纳计划。两种模式的写文件和命令操作仍逐项批准/拒绝。
-6. 执行中可继续发送消息。正在执行的物理工具先收尾，再采集工作区变化并交给 Planner 审计。
+5. GUI 只提供底部胶囊与原生设置两个入口。通过下方 CLI 命令提交任务，Review / Auto 的计划审批和工具审批由对应调用方处理。
 
 `config.json` 是无密钥安装模板，不会把填写的凭证编译进 `main.js`。GUI 与 CLI 使用用户目录下的同一 `settings.json`；CLI 可设置 `OC_SETTINGS_PATH` 覆盖位置。
 
@@ -25,11 +24,11 @@ CLI 同步显示三类上下文占比、压缩次数和最近一次节省 Token�
 
 要求 CC GUI 提供 `registerComposerStatusItem`、`registerSettingsSection`、`openSettings` 和 `ctx.agent.catalog/start`；缺少能力时插件明确报错，禁止替代槽位或读取其他配置兜底。已核对本机 CC GUI 1.2.8 随附 SDK 0.3.28 文档，胶囊槽位位于 composer 状态行的分支选择器之后。
 
-宿主渠道列表来自 `ctx.agent.catalog(workspacePath)`。当前 `agent.start` 没有推理档位参数，宿主渠道只能使用宿主默认思考设置；插件不会把所选档位假装传给宿主。为保证 Planner 只读和 Executor 写入逐项走 OC 审批，两角色的宿主 worker 都要求目录声明支持 `readOnly`，工具调用通过结构化响应交回 OC 执行。本机 Windows Codex 不满足此宿主能力，不能选择为宿主 worker；可主动选择支持只读的宿主渠道或自定义连接。
+宿主渠道列表来自 `ctx.agent.catalog(workspacePath)`。当前 `agent.start` 没有推理档位参数，宿主渠道只能使用宿主默认思考设置；插件不会把所选档位假装传给宿主。Planner 仅允许声明 `readOnly=true` 的引擎；Executor 不受该限制，启动时按引擎实际能力传递 readOnly。没有独立 providers 的可用引擎显示“默认配置”，provider_id 为空。切换渠道自动选中首个可用模型，无需填写自定义连接参数。Executor 引擎不支持只读时，其原生工具受宿主权限控制，OC 的结构化工具请求仍经过 OC 审批。
 
-浮层包含阶段、模型、Shared / Planner / Executor 进度、压缩次数、立即压缩、计划进度、Auto / Review 和累计 Token。自动压缩默认开启，达到配置上下文窗口的 75% 触发（允许 40%～95%）；保留原始目标、最新计划及步骤状态、最新验证和 Diff 摘要、最近两条未解决错误及最近 N 轮原文，较早历史折叠成结构化检查点。正在运行的模型请求或工具批次在安全边界处理压缩请求，避免破坏工具调用配对。保留内容本身超过阈值时不会为了压低指标删除不变量。
+配置只在启动、plugin-config://changed 事件、打开设置或展开胶囊时读取；工作区只在挂载和 session://activated 事件时读取，不使用后台轮询。浮层包含阶段、模型、Shared / Planner / Executor 进度、压缩次数、立即压缩、计划进度、Auto / Review 和累计 Token。自动压缩默认开启，达到配置上下文窗口的 75% 触发（允许 40%～95%）；保留原始目标、最新计划及步骤状态、最新验证和 Diff 摘要、最近两条未解决错误及最近 N 轮原文，较早历史折叠成结构化检查点。正在运行的模型请求或工具批次在安全边界处理压缩请求，避免破坏工具调用配对。保留内容本身超过阈值时不会为了压低指标删除不变量。
 
-覆盖安装验收：从 `dist/oc-orchestrator` 重新安装同一 ID；确认对话底部 OC 胶囊可开合；点击齿轮进入原生设置，保存后检查浮层与 `npm run cli -- --status` 模型一致；提交任务检查审批与 Diff；点击立即压缩检查三路计数和长度变化；分别切换浅色与深色主题检查输入框、文字和进度条。卸载通过 CC GUI 插件页完成。
+覆盖安装验收：从 `dist/oc-orchestrator` 重新安装同一 ID；确认对话底部 OC 胶囊可开合；点击齿轮进入原生设置，保存后检查浮层与 `npm run cli -- --status` 模型一致；点击立即压缩检查三路计数和长度变化；分别切换浅色与深色主题检查输入框、文字和进度条。卸载通过 CC GUI 插件页完成。
 
 ## 自定义 API
 
