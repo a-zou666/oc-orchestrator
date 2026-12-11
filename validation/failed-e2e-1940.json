@@ -1,0 +1,132 @@
+{
+  "model": "gpt-6.1-sol",
+  "codexHome": "C:\\Users\\azhou\\AppData\\Local\\Temp\\oc-real-e2e-codex-cDgGTU",
+  "endpoint": "https://api.xingchiapi.com/v1",
+  "codexBin": "C:/Users/azhou/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe",
+  "planApprovalMode": "auto",
+  "reasoningEffort": "low",
+  "maxToolRounds": 8,
+  "workspace": "C:\\Users\\azhou\\AppData\\Local\\Temp\\bench_oc",
+  "tests": [
+    {
+      "name": "Quick question routing",
+      "passed": true,
+      "answer": "6 times 7 is 42.",
+      "elapsedMs": 12496,
+      "plannerLaunches": 1,
+      "executorLaunches": 0,
+      "usage": {
+        "planner": {
+          "input_tokens": 15252,
+          "output_tokens": 20,
+          "total_tokens": 15272,
+          "cached_input_tokens": 8879
+        },
+        "executor": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "total_tokens": 0
+        }
+      },
+      "error": null
+    },
+    {
+      "name": "Mini Job Scheduler implementation",
+      "passed": false,
+      "phase": "error",
+      "elapsedMs": 585639,
+      "plannerLaunches": 4,
+      "executorLaunches": 4,
+      "missingFiles": [],
+      "usage": {
+        "planner": {
+          "input_tokens": 89905,
+          "output_tokens": 2674,
+          "total_tokens": 92579,
+          "cached_input_tokens": 48311
+        },
+        "executor": {
+          "input_tokens": 588086,
+          "output_tokens": 9220,
+          "total_tokens": 597306,
+          "cached_input_tokens": 274282
+        }
+      },
+      "error": {
+        "code": "ROUND_LIMIT",
+        "message": "Orchestrator exceeded the 8-round request limit."
+      }
+    }
+  ],
+  "verification": [],
+  "passed": false,
+  "failure": "Scheduler implementation did not complete: {\"name\":\"Mini Job Scheduler implementation\",\"passed\":false,\"phase\":\"error\",\"elapsedMs\":585639,\"plannerLaunches\":4,\"executorLaunches\":4,\"missingFiles\":[],\"usage\":{\"planner\":{\"input_tokens\":89905,\"output_tokens\":2674,\"total_tokens\":92579,\"cached_input_tokens\":48311},\"executor\":{\"input_tokens\":588086,\"output_tokens\":9220,\"total_tokens\":597306,\"cached_input_tokens\":274282}},\"error\":{\"code\":\"ROUND_LIMIT\",\"message\":\"Orchestrator exceeded the 8-round request limit.\"}}",
+  "totalElapsedMs": 598136,
+  "attemptedLaunches": 9,
+  "launches": {
+    "total": 9,
+    "planner": 5,
+    "executor": 4,
+    "records": [
+      {
+        "role": "planner",
+        "time": 41.6323,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "planner",
+        "time": 12535.4093,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "executor",
+        "time": 34268.0521,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "planner",
+        "time": 160097.0743,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "executor",
+        "time": 182465.9565,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "planner",
+        "time": 368282.4218,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "executor",
+        "time": 406853.2328,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "planner",
+        "time": 493538.7218,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "executor",
+        "time": 517624.534,
+        "model": "gpt-6.1-sol"
+      }
+    ]
+  },
+  "usage": {
+    "planner": {
+      "input_tokens": 105157,
+      "output_tokens": 2694,
+      "total_tokens": 107851,
+      "cached_input_tokens": 57190
+    },
+    "executor": {
+      "input_tokens": 588086,
+      "output_tokens": 9220,
+      "total_tokens": 597306,
+      "cached_input_tokens": 274282
+    }
+  }
+}

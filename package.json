@@ -1,0 +1,14 @@
+{
+  "name": "oc-orchestrator-plugin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "package": "node build.mjs && node package.mjs",
+    "authorize-host": "node authorize-host.mjs",
+    "test": "node --test --test-timeout=30000 src/*.test.js src/**/*.test.js tests/*.test.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "model": "gpt-6.1-sol",
+  "codexHome": "C:\\Users\\azhou\\AppData\\Local\\Temp\\oc-real-e2e-codex-ctDlLJ",
+  "endpoint": "https://api.xingchiapi.com/v1",
+  "codexBin": "C:/Users/azhou/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe",
+  "planApprovalMode": "auto",
+  "reasoningEffort": "low",
+  "maxToolRounds": 8,
+  "workspace": "C:\\Users\\azhou\\AppData\\Local\\Temp\\bench_oc",
+  "tests": [
+    {
+      "name": "Quick question routing",
+      "passed": true,
+      "answer": "6 times 7 is 42.",
+      "elapsedMs": 12760,
+      "plannerLaunches": 1,
+      "executorLaunches": 0,
+      "usage": {
+        "planner": {
+          "input_tokens": 15425,
+          "output_tokens": 20,
+          "total_tokens": 15445,
+          "cached_input_tokens": 8879
+        },
+        "executor": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "total_tokens": 0
+        }
+      },
+      "error": null
+    },
+    {
+      "name": "Mini Job Scheduler implementation",
+      "passed": false,
+      "phase": "error",
+      "elapsedMs": 268931,
+      "plannerLaunches": 2,
+      "executorLaunches": 1,
+      "missingFiles": [],
+      "usage": {
+        "planner": {
+          "input_tokens": 31093,
+          "output_tokens": 876,
+          "total_tokens": 31969,
+          "cached_input_tokens": 17758
+        },
+        "executor": {
+          "input_tokens": 182379,
+          "output_tokens": 7008,
+          "total_tokens": 189387,
+          "cached_input_tokens": 71032
+        }
+      },
+      "error": {
+        "code": "PLANNER_API_ERROR",
+        "message": "Planner API request failed: Codex CLI process failed (exit 1): spawn ENAMETOOLONG",
+        "details": {
+          "mode": "review",
+          "cause": "ProviderCliError"
+        }
+      }
+    }
+  ],
+  "verification": [],
+  "passed": false,
+  "failure": "Scheduler implementation did not complete: {\"name\":\"Mini Job Scheduler implementation\",\"passed\":false,\"phase\":\"error\",\"elapsedMs\":268931,\"plannerLaunches\":2,\"executorLaunches\":1,\"missingFiles\":[],\"usage\":{\"planner\":{\"input_tokens\":31093,\"output_tokens\":876,\"total_tokens\":31969,\"cached_input_tokens\":17758},\"executor\":{\"input_tokens\":182379,\"output_tokens\":7008,\"total_tokens\":189387,\"cached_input_tokens\":71032}},\"error\":{\"code\":\"PLANNER_API_ERROR\",\"message\":\"Planner API request failed: Codex CLI process failed (exit 1): spawn ENAMETOOLONG\",\"details\":{\"mode\":\"review\",\"cause\":\"ProviderCliError\"}}}",
+  "totalElapsedMs": 281692,
+  "launches": {
+    "total": 4,
+    "planner": 3,
+    "executor": 1,
+    "records": [
+      {
+        "role": "planner",
+        "time": 43.9871,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "planner",
+        "time": 12801.8115,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "executor",
+        "time": 50598.8106,
+        "model": "gpt-6.1-sol"
+      },
+      {
+        "role": "planner",
+        "time": 281728.109,
+        "model": "gpt-6.1-sol"
+      }
+    ]
+  },
+  "usage": {
+    "planner": {
+      "input_tokens": 31093,
+      "output_tokens": 876,
+      "total_tokens": 31969,
+      "cached_input_tokens": 17758
+    },
+    "executor": {
+      "input_tokens": 182379,
+      "output_tokens": 7008,
+      "total_tokens": 189387,
+      "cached_input_tokens": 71032
+    }
+  }
+}
