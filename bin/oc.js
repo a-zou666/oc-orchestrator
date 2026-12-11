@@ -57,7 +57,12 @@ if (args.includes("--help")) {
       const task = valueOf("--prompt");
       if (task) await submit(task);
       else if (rl) {
-        while (!rl.closed) { const task = await rl.question("\nOC 任务 (/quit 退出): "); if (task.trim() === "/quit") break; if (task.trim()) await submit(task); }
+        while (!rl.closed) {
+          const task = await rl.question("\nOC 任务 (/compact 压缩，/quit 退出): ");
+          if (task.trim() === "/quit") break;
+          if (task.trim() === "/compact") { await controller.compress(); show(controller.engine.snapshot()); continue; }
+          if (task.trim()) await submit(task);
+        }
       } else throw new Error("非交互终端请提供 --prompt TASK 或 --status。");
       await approvalQueue;
     }

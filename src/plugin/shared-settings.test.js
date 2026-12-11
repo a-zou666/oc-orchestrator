@@ -11,8 +11,8 @@ import { defaultConfig } from './config.js';
 const run = promisify(execFile);
 test('real shared settings persist across GUI controllers, publish model/reasoning and keep credentials private', async (t) => {
  const dir=await mkdtemp(join(tmpdir(),'oc-settings-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
- const path=join(dir,'settings.json');const listeners=new Map();
- const ctx={pluginId:'oc-orchestrator', storage:{async get(){return undefined;}}, events:{on(k,f){listeners.set(k,f);return ()=>listeners.delete(k)},async emit(k,e){await listeners.get(k)?.(e)}},bridge:{async invoke(command,spec){assert.equal(command,'plugin_exec_run');const r=await run(spec.bin,spec.args,{env:{...process.env,...spec.env,OC_SETTINGS_PATH:path},windowsHide:true});return {code:0,...r}}}};
+ const path=join(dir,'settings.json');const listeners=new Map();const data=new Map();
+ const ctx={pluginId:'oc-orchestrator', storage:{async get(k){return data.get(k);},async set(k,v){data.set(k,v);},async delete(k){data.delete(k);}}, events:{on(k,f){listeners.set(k,f);return ()=>listeners.delete(k)},async emit(k,e){await listeners.get(k)?.(e)}},bridge:{async invoke(command,spec){assert.equal(command,'plugin_exec_run');const r=await run(spec.bin,spec.args,{env:{...process.env,...spec.env,OC_SETTINGS_PATH:path},windowsHide:true});return {code:0,...r}}}};
  const settings=createSharedSettings(ctx);assert.equal(await settings.read(),null);
  let runtime=createRuntime(ctx,{settings});let c=runtime.createController({workspacePath:'C:\\oc-test'});await c.ready();
  await c.importConfig(JSON.stringify({...defaultConfig(),planner_protocol:'codex_cli',executor_protocol:'codex_cli',planner_model:'gpt-6.1-sol',executor_model:'gpt-6.1-sol',planner_reasoning:{effort:'medium'},executor_reasoning:{effort:'low'},planner_api_key:'private-test-value'}));

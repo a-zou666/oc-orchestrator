@@ -13,52 +13,80 @@ export function changeReasoning(protocol, prior = {}, level, budget) {
   else next[protocol === "codex_cli" ? "effort" : "reasoning_effort"] = level;
   return next;
 }
-export function SettingsFields(r, config, update, disabled) {
+export function SettingsFields(r, config, update, disabled, catalog = []) {
   const set = (key, value) => update((prior) => ({ ...prior, [key]: value }));
-  const input = (label, value, onChange, options = {}) => h(r, "label", { className: "oc-setting-field" }, label,
-    h(r, "input", { className: "oc-input", "aria-label": label, value: value ?? "", disabled, onChange: (event) => onChange(event.target.value), ...options }));
-  const select = (label, value, values, onChange) => h(r, "label", { className: "oc-setting-field" }, label,
-    h(r, "select", { className: "oc-input", "aria-label": label, value, disabled, onChange: (event) => onChange(event.target.value) }, ...values.map((entry) => h(r, "option", { key: entry, value: entry }, entry))));
-  return h(r, "div", { className: "oc-settings-grid" }, ...["planner", "executor"].map((role) => {
-    const label = role === "planner" ? "Planner（规划）" : "Executor（执行）";
-    const key = (name) => `${role}_${name}`;
-    const protocol = config[key("protocol")] ?? "openai";
-    const reasoning = config[key("reasoning")] ?? {};
-    const budget = reasoning.thinking?.budget_tokens ?? reasoning.budget_tokens ?? reasoning.thinkingConfig?.thinkingBudget ?? 2048;
+  const input = (label, value, callback, props = {}) => h(r, 'label', { className: 'oc-setting-field' }, label,
+    h(r, 'input', { className: 'oc-input', 'aria-label': label, value: value ?? '', disabled, onChange: e => callback(e.target.value), ...props }));
+  const select = (label, value, choices, callback) => h(r, 'label', { className: 'oc-setting-field' }, label,
+    h(r, 'select', { className: 'oc-input', 'aria-label': label, value, disabled, onChange: e => callback(e.target.value) },
+      ...choices.map(([id, text, unavailable]) => h(r, 'option', { key: id, value: id, disabled: unavailable }, text))));
+  return h(r, 'div', { className: 'oc-settings-grid' }, ...['planner', 'executor'].map(role => {
+    const label = role === 'planner' ? 'Planner（规划）' : 'Executor（执行）';
+    const key = name => `${role}_${name}`;
+    const protocol = config[key('protocol')];
+    const native = protocol === 'host_agent';
+    const selected = native ? JSON.stringify([config[key('agent_engine')], config[key('provider_id')]]) : 'custom';
+    const channels = catalog.flatMap(entry => entry.providers.map(provider => [JSON.stringify([entry.engine, provider.id]), `${entry.label} · ${provider.label}${!entry.readOnly ? '（不支持只读工具编排）' : ''}`, !entry.available || !entry.readOnly]));
+    const entry = catalog.find(item => item.engine === config[key('agent_engine')]);
+    const models = (entry?.models ?? []).filter(item => !item.provider || item.provider === config[key('provider_id')]);
+    const reasoning = config[key('reasoning')] ?? {};
     const rawLevel = reasonLabel(reasoning);
-    const level = protocol === "gemini" && rawLevel === 0 ? "none" : typeof rawLevel === "number" ? "budget" : rawLevel === "默认" ? "default" : rawLevel;
-    const headers = Object.entries(config[key("http_headers")] ?? {});
-    const saveHeaders = (rows) => set(key("http_headers"), Object.fromEntries(rows));
-    return h(r, "fieldset", { className: "oc-settings-role", key: role, disabled },
-      h(r, "legend", null, label),
-      select(`${label} 协议`, protocol, ["codex_cli", "openai_responses", "openai", "anthropic", "gemini"], (value) => update((prior) => ({ ...prior, [key("protocol")]: value, [key("reasoning")]: {} }))),
-      input(`${label} 模型`, config[key("model")], (value) => set(key("model"), value), { placeholder: "例如 gpt-6.1-sol" }),
-      select(`${label} Thinking / Reasoning`, level, protocol === "anthropic" ? ["default", "none", "budget"] : protocol === "gemini" ? ["default", "none", "low", "medium", "high", "budget"] : ["default", "none", "low", "medium", "high"], (value) => set(key("reasoning"), value === "default" ? {} : changeReasoning(protocol, reasoning, value, budget))),
-      level === "budget" ? input(`${label} budget_tokens`, budget, (value) => set(key("reasoning"), changeReasoning(protocol, reasoning, "budget", value)), { type: "number", min: protocol === "anthropic" ? 1024 : 0 }) : null,
-      protocol === "codex_cli" ? h(r, "div", null,
-        input(`${label} Codex 路径`, config[key("codex_bin")] || "codex", (value) => set(key("codex_bin"), value)),
-        input(`${label} Codex 工作目录`, config[key("codex_cwd")], (value) => set(key("codex_cwd"), value)),
-        h(r, "p", { className: "oc-muted" }, "CLI 使用本机 Codex 凭证配置；以下 HTTP 设置用于 API 协议。")) : null,
-      input(`${label} Base URL`, config[key("base_url")], (value) => set(key("base_url"), value), { type: "url" }),
-      input(`${label} API Key`, config[key("api_key")], (value) => set(key("api_key"), value), { type: "password", autoComplete: "new-password", placeholder: "留空保留已保存的密钥" }),
-      h(r, "div", { className: "oc-setting-field" }, "自定义 Header", ...headers.map(([name, value], index) => h(r, "div", { className: "oc-header-row", key: index },
-        input(`${label} Header ${index + 1} 名称`, name, (next) => saveHeaders(headers.map((row, at) => at === index ? [next, row[1]] : row))),
-        input(`${label} Header ${index + 1} 值`, value, (next) => saveHeaders(headers.map((row, at) => at === index ? [row[0], next] : row)), { type: "password", autoComplete: "off" }),
-        h(r, "button", { type: "button", className: "oc-button", disabled, onClick: () => saveHeaders(headers.filter((_, at) => at !== index)) }, "移除"))),
-        h(r, "button", { type: "button", className: "oc-button", disabled, onClick: () => saveHeaders([...headers, [`X-Custom-${headers.length + 1}`, ""]]) }, `${label} 添加 Header`)));
-  }));
+    const level = typeof rawLevel === 'number' ? 'budget' : rawLevel === '默认' ? 'default' : rawLevel;
+    const budget = reasoning.thinking?.budget_tokens ?? reasoning.budget_tokens ?? reasoning.thinkingConfig?.thinkingBudget ?? 2048;
+    const headers = Object.entries(config[key('http_headers')] ?? {});
+    return h(r, 'fieldset', { className: 'oc-settings-role', key: role, disabled }, h(r, 'legend', null, label),
+      select(`${label} 渠道`, selected, [['', '请选择宿主渠道', true], ...channels, ['custom', '自定义直连 API / CLI']], value => update(prior => {
+        if (value === 'custom') return { ...prior, [key('protocol')]: 'openai_responses', [key('agent_engine')]: '', [key('provider_id')]: '', [key('reasoning')]: {} };
+        const [engine, provider] = JSON.parse(value);
+        return { ...prior, [key('protocol')]: 'host_agent', [key('agent_engine')]: engine, [key('provider_id')]: provider, [key('model')]: '', [key('reasoning')]: {} };
+      })),
+      native ? select(`${label} 模型`, config[key('model')], [['', '请选择模型', true], ...models.map(model => [model.id, model.label])], value => set(key('model'), value))
+        : input(`${label} 模型`, config[key('model')], value => set(key('model'), value)),
+      select(`${label} Thinking / Reasoning`, level, (native ? ['default'] : protocol === 'anthropic' ? ['default', 'none', 'budget'] : ['default', 'none', 'low', 'medium', 'high', ...(protocol === 'gemini' ? ['budget'] : [])]).map(value => [value, value === 'default' ? '默认（宿主渠道由 CLI 配置决定）' : value]), value => set(key('reasoning'), value === 'default' ? {} : changeReasoning(protocol, reasoning, value, budget))),
+      native ? h(r, 'p', { className: 'oc-muted' }, '宿主 agent.start 不支持覆盖思考强度。仅支持只读渠道；写入由 OC 审批工具执行。') : h(r, 'details', { className: 'oc-section' }, h(r, 'summary', null, '自定义连接参数'),
+        select(`${label} 协议`, protocol, ['openai_responses', 'openai', 'anthropic', 'gemini', 'codex_cli'].map(value => [value, value]), value => update(prior => ({ ...prior, [key('protocol')]: value, [key('reasoning')]: {} }))),
+        level === 'budget' ? input(`${label} budget_tokens`, budget, value => set(key('reasoning'), changeReasoning(protocol, reasoning, 'budget', value)), { type: 'number', min: 0 }) : null,
+        protocol === 'codex_cli' ? input(`${label} Codex 路径`, config[key('codex_bin')], value => set(key('codex_bin'), value)) : null,
+        input(`${label} Base URL`, config[key('base_url')], value => set(key('base_url'), value), { type: 'url' }),
+        input(`${label} API Key`, config[key('api_key')], value => set(key('api_key'), value), { type: 'password', autoComplete: 'new-password', placeholder: '留空保留已保存密钥' }),
+        ...headers.map(([name, value], index) => h(r, 'div', { className: 'oc-header-row', key: index },
+          input(`${label} Header ${index + 1} 名称`, name, next => set(key('http_headers'), Object.fromEntries(headers.map((row, i) => i === index ? [next, row[1]] : row)))),
+          input(`${label} Header ${index + 1} 值`, value, next => set(key('http_headers'), Object.fromEntries(headers.map((row, i) => i === index ? [row[0], next] : row))), { type: 'password' }),
+          h(r, 'button', { className: 'oc-button', type: 'button', onClick: () => set(key('http_headers'), Object.fromEntries(headers.filter((_, i) => i !== index))) }, '移除'))),
+        h(r, 'button', { className: 'oc-button', type: 'button', onClick: () => set(key('http_headers'), { ...config[key('http_headers')], [`X-Custom-${headers.length + 1}`]: '' }) }, `${label} 添加 Header`)));
+  }),
+  h(r, 'fieldset', { className: 'oc-settings-role', disabled }, h(r, 'legend', null, '编排与压缩'),
+    h(r, 'label', { className: 'oc-setting-field' }, h(r, 'input', { type: 'checkbox', checked: config.auto_compact_enabled, onChange: e => set('auto_compact_enabled', e.target.checked) }), '自动压缩'),
+    input('压缩触发阈值 (%)', Math.round(config.auto_compact_threshold * 100), value => set('auto_compact_threshold', Number(value) / 100), { type: 'number', min: 40, max: 95 }),
+    input('上下文窗口 Token 上限', config.context_window_tokens, value => set('context_window_tokens', Number(value)), { type: 'number', min: 1024, max: 2000000 }),
+    select('计划审批模式', config.planApprovalMode, [['auto', 'Auto'], ['review', 'Review']], value => set('planApprovalMode', value))));
 }
-export function contextCards(r, metrics) {
-  if (!metrics) return null;
-  return h(r, "div", { className: "oc-context-grid", "aria-label": "实时上下文" }, ...[["shared", "共享 Shared"], ["planner", "Planner Local"], ["executor", "Executor Local"]].map(([role, label]) => {
-    const item = metrics[role] ?? {};
-    const ratio = role === "executor" ? item.windowRatio ?? item.ratio ?? 0 : item.ratio ?? 0;
-    return h(r, "section", { className: "oc-context-card", key: role },
-      h(r, "strong", null, label),
-      h(r, "div", { className: "oc-code" }, `${item.characters ?? 0} 字符 · ≈${item.estimatedTokens ?? 0} Token`),
-      h(r, "div", { className: "oc-muted" }, item.actualTokens == null ? "实测输入：暂无" : `最近请求实测输入：${item.actualTokens} Token`),
-      h(r, "progress", { value: Math.min(ratio, 1), max: 1, "aria-label": `${label} 上下文阈值`, title: "监控/剪枝阈值，非模型上下文上限" }),
-      h(r, "div", { className: "oc-muted" }, `${(ratio * 100).toFixed(1)}% / ${role === "executor" ? item.windowLimitCharacters ?? item.limitCharacters ?? 40000 : item.limitCharacters ?? 40000} 字符监控阈值`),
-      role === "executor" ? h(r, "div", { className: "oc-muted" }, `局部窗口 ${item.windowCharacters ?? item.characters ?? 0} 字符 · 已剪枝 ${item.pruneCount ?? 0} 次`) : null);
-  }));
+
+export function createSettings(ctx, runtime) {
+  const r = ctx.react;
+  return function Settings() {
+    const [config, setConfig] = r.useState(null);
+    const [catalog, setCatalog] = r.useState([]);
+    const [message, setMessage] = r.useState('');
+    const [busy, setBusy] = r.useState(false);
+    const mounted = r.useRef(false);
+    r.useEffect(() => {
+      let alive = true;
+      mounted.current = true;
+      Promise.all([runtime.exportConfig(), ctx.workspace.getMetadata().then(meta => runtime.catalog(meta.path))]).then(([text, entries]) => {
+        if (alive) { setConfig(JSON.parse(text)); setCatalog(entries); }
+      }).catch(error => { if (alive) setMessage(error.message); });
+      return () => { alive = false; mounted.current = false; };
+    }, []);
+    const save = async e => {
+      e.preventDefault(); setBusy(true); setMessage('');
+      try { await runtime.importConfig(JSON.stringify(config)); if (mounted.current) setMessage('已保存，GUI 与 CLI 同步。'); }
+      catch (error) { if (mounted.current) setMessage(error.message); }
+      finally { if (mounted.current) setBusy(false); }
+    };
+    return h(r, 'form', { className: 'oc-settings', onSubmit: save },
+      config ? SettingsFields(r, config, setConfig, busy, catalog) : h(r, 'p', null, message ? '设置与宿主渠道读取失败。' : '正在读取设置与宿主渠道…'),
+      h(r, 'button', { className: 'oc-button oc-button-primary', type: 'submit', disabled: !config || busy }, '保存设置'),
+      message ? h(r, 'p', { role: 'status', className: 'oc-code' }, message) : null);
+  };
 }

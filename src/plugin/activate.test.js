@@ -35,6 +35,7 @@ function host({ values = configured(), http = () => response({ type: "answer", a
   const data = new Map(Object.entries(values).map(([field, value]) => [`config.${field}`, structuredClone(value)]));
   const events = new Map();
   const panels = [];
+  const sections = [], chips = [];
   const reads = [];
   const writes = [];
   const requests = [];
@@ -97,9 +98,11 @@ function host({ values = configured(), http = () => response({ type: "answer", a
       },
     },
     react: { createElement() {}, useState() {}, useEffect() {}, useRef() {} },
-    ui: { registerPanelTab(definition) { panels.push(definition); return () => {}; } },
+    workspace: { async getMetadata() { return { path: WORKSPACE }; } },
+    agent: { async catalog() { return []; }, async start() { throw new Error('unused'); } },
+    ui: { registerPanelTab(definition) { panels.push(definition); return () => {}; }, registerSettingsSection(def) { sections.push(def); return () => {}; }, registerComposerStatusItem(def) { chips.push(def); return () => {}; }, openSettings() {} },
   };
-  return { ctx, data, events, panels, reads, writes, requests, executions, processInvocations, emissions };
+  return { ctx, data, events, panels, sections, chips, reads, writes, requests, executions, processInvocations, emissions };
 }
 
 // Minimal hook host: no React dependency is added; callbacks belong to the real panel.
@@ -140,8 +143,10 @@ test("activate registers the host panel, scopes config events, and removes the s
   const h = host();
   const dispose = activate(h.ctx);
   assert.equal(h.panels.length, 1);
+  assert.equal(h.sections[0].key, "oc-orchestrator");
+  assert.equal(h.chips[0].key, "oc-orchestrator");
   assert.equal(h.panels[0].key, "oc-orchestrator");
-  assert.equal(h.panels[0].label(), "OC Orchestrator");
+  assert.equal(h.panels[0].label(), "OC 任务");
   assert.equal(typeof h.panels[0].component, "function");
   await tick();
   const count = h.reads.length;
@@ -160,15 +165,8 @@ test("manifest grants only the configured relay and declares four protocols with
   assert.deepEqual(networkPermissions, ["network:api.xingchiapi.com"]);
   assert.equal(JSON.stringify(manifest).includes("openminds.one"), false);
   assert.ok(manifest.permissions.includes("exec:codex"));
-  const protocols = ["openai", "openai_responses", "anthropic", "gemini", "codex_cli"];
-  for (const role of ["planner", "executor"]) {
-    const properties = manifest.configSchema.properties;
-    assert.deepEqual(properties[`${role}_protocol`].enum, protocols);
-    assert.equal(properties[`${role}_http_headers`].type, "object");
-    assert.equal(properties[`${role}_http_headers`].additionalProperties.type, "string");
-    assert.equal(properties[`${role}_codex_bin`].default, "codex");
-    assert.equal(properties[`${role}_codex_cwd`].type, "string");
-  }
+  assert.equal(manifest.configSchema, undefined, 'native settings replace schema-generated form');
+  for (const permission of ['ui:composer-status', 'ui:settings-section', 'agent', 'workspace.metadata.read']) assert.ok(manifest.permissions.includes(permission));
 });
 
 test("real providers + engine + toolbox finish with one approval per call and nested snapshots stay safe", async (t) => {
@@ -230,7 +228,7 @@ test("real providers + engine + toolbox finish with one approval per call and ne
   assert.equal(controller.config, undefined);
 });
 
-test("registered real panel imports/exports config, submits and approves a complete HTTP workflow", async (t) => {
+test("registered lightweight panel submits and approves a complete HTTP workflow", async (t) => {
   let planning = 0;
   let executing = 0;
   const h = host({ http: (request) => {
@@ -249,21 +247,7 @@ test("registered real panel imports/exports config, submits and approves a compl
   renderer.render(Panel);
   await tick();
   let tree = renderer.render(Panel);
-  let button = nodes(tree).find((node) => node.type === "button" && node.children.includes("读取当前配置"));
-  assert.ok(button && !button.props.disabled);
-  await button.props.onClick();
-  tree = renderer.render(Panel);
-  const editor = nodes(tree).find((node) => node.type === "textarea" && node.props["aria-label"] === "JSON 配置编辑器");
-  const editable = JSON.parse(editor.props.value);
-  assert.equal(editable.planner_api_key, "");
-  assert.equal(editable.executor_api_key, "");
-  editor.props.onChange({ target: { value: JSON.stringify({ ...editable, planner_model: "panel-planner" }) } });
-  tree = renderer.render(Panel);
-  button = nodes(tree).find((node) => node.type === "button" && node.children.includes("导入 JSON 配置"));
-  await button.props.onClick();
-  assert.equal(h.data.get("config.planner_model"), "panel-planner");
-  assert.equal(h.data.get("config.planner_api_key"), PLANNER_KEY);
-  tree = renderer.render(Panel);
+  assert.equal(nodes(tree).some(node => node.props['aria-label'] === 'JSON 配置编辑器'), false);
   nodes(tree).find((node) => node.type === "textarea" && node.props["aria-label"] !== "JSON 配置编辑器")
     .props.onChange({ target: { value: "Implement from the panel" } });
   tree = renderer.render(Panel);
@@ -285,7 +269,7 @@ test("registered real panel imports/exports config, submits and approves a compl
   });
   assert.equal(approved.size, 2);
   assert.equal(controller.engine.snapshot().artifact.steps[0].status, "completed");
-  assert.equal(JSON.parse(h.requests[0].body).model, "panel-planner");
+  assert.equal(JSON.parse(h.requests[0].body).model, "planner-model");
   assert.equal(JSON.stringify(tree).includes(PLANNER_KEY), false);
   assert.equal(JSON.stringify(tree).includes(EXECUTOR_KEY), false);
 });
@@ -817,4 +801,13 @@ test("runtime refuses an unsafe cumulative token sum without publishing partial 
   assert.match(second.error.message, /safe integer/);
   assert.deepEqual(second.usage, first.usage);
   assert.deepEqual(controller.engine.snapshot().usage, first.usage);
+});
+
+test('activation reports missing composer or host API before registering any replacement UI', () => {
+  const h = host(); delete h.ctx.ui.registerComposerStatusItem;
+  assert.throws(() => activate(h.ctx), /缺失 ctx.ui.registerComposerStatusItem/);
+  assert.equal(h.panels.length, 0);
+  const second = host(); delete second.ctx.agent.catalog;
+  assert.throws(() => activate(second.ctx), /缺失宿主 agent/);
+  assert.equal(second.panels.length, 0);
 });

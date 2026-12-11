@@ -1,4 +1,3 @@
-import { SettingsFields, reasonLabel, contextCards } from "./settings.js";
 const h = (react, type, props, ...children) => react.createElement(type, props, ...children);
 
 const PHASE_LABELS = {
@@ -11,29 +10,6 @@ const PHASE_LABELS = {
   complete: "COMPLETE",
   error: "ERROR",
 };
-
-const CONFIG_EXAMPLE = JSON.stringify({
-  planner_protocol: "openai",
-  planner_base_url: "https://api.openai.com/v1",
-  planner_api_key: "",
-  planner_model: "",
-  planner_reasoning: { temperature: 0.2 },
-  planner_http_headers: {},
-  planner_codex_bin: "codex",
-  planner_codex_cwd: "",
-  executor_protocol: "anthropic",
-  executor_base_url: "https://api.anthropic.com",
-  executor_api_key: "",
-  executor_model: "",
-  executor_reasoning: { max_tokens: 4096 },
-  executor_http_headers: {},
-  executor_codex_bin: "codex",
-  executor_codex_cwd: "",
-  max_tool_rounds: 24,
-  planApprovalMode: "auto",
-  max_escalations: 3,
-  max_tools_per_step: 40,
-}, null, 2);
 
 function errorText(error) {
   if (!error) return "";
@@ -85,10 +61,7 @@ export function createPanel(ctx, createController) {
     const [localActivity, setLocalActivity] = react.useState([]);
     const [controllerError, setControllerError] = react.useState("");
     const [ready, setReady] = react.useState(false);
-    const [configText, setConfigText] = react.useState(CONFIG_EXAMPLE);
-    const [settings, setSettings] = react.useState(null);
     const [configStatus, setConfigStatus] = react.useState("");
-    const [configBusy, setConfigBusy] = react.useState(false);
     const [configReady, setConfigReady] = react.useState(false);
     const [modeBusy, setModeBusy] = react.useState(false);
     const [planFeedback, setPlanFeedback] = react.useState({ id: null, text: "" });
@@ -107,10 +80,7 @@ export function createPanel(ctx, createController) {
       setInput("");
       setLocalActivity([]);
       setControllerError("");
-      setConfigText(CONFIG_EXAMPLE);
-      setSettings(null);
       setConfigStatus("");
-      setConfigBusy(false);
       setConfigReady(false);
       setModeBusy(false);
       setPlanFeedback({ id: null, text: "" });
@@ -174,23 +144,6 @@ export function createPanel(ctx, createController) {
       };
     }, [workspacePath]);
 
-    const providerSignature = JSON.stringify(state.providers ?? {});
-    react.useEffect(() => {
-      const controller = controllerRef.current;
-      let alive = true;
-      if (!configReady || typeof controller?.exportConfig !== "function") return;
-      Promise.resolve(controller.exportConfig()).then((value) => {
-        if (!alive || controllerRef.current !== controller) return;
-        const parsed = typeof value === "string" ? JSON.parse(value) : value;
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TypeError("配置必须为对象。");
-        setSettings(parsed);
-        setConfigText(JSON.stringify(parsed, null, 2));
-      }).catch((error) => {
-        if (alive && controllerRef.current === controller) setConfigStatus(`配置读取失败：${configErrorText(error, "")}`);
-      });
-      return () => { alive = false; };
-    }, [configReady, providerSignature, state.configRevision, workspacePath]);
-
     const phase = String(state.uiPhase ?? PHASE_LABELS[state.phase] ?? "IDLE").toUpperCase();
     const artifact = state.artifact;
     const steps = Array.isArray(artifact?.steps) ? artifact.steps : [];
@@ -229,7 +182,7 @@ export function createPanel(ctx, createController) {
         setPlanFeedback({ id: null, text: "" });
         setControllerError("");
       } catch (error) {
-        setControllerError(configErrorText(error, configText));
+        setControllerError(configErrorText(error, ""));
       }
     };
 
@@ -246,7 +199,7 @@ export function createPanel(ctx, createController) {
         await controller.setPlanApprovalMode(mode);
         if (mounted.current && controllerRef.current === controller) setConfigStatus(`计划审批模式已保存：${mode === "review" ? "Review" : "Auto"}。`);
       } catch (error) {
-        if (mounted.current && controllerRef.current === controller) setConfigStatus(`模式保存失败：${configErrorText(error, configText)}`);
+        if (mounted.current && controllerRef.current === controller) setConfigStatus(`模式保存失败：${configErrorText(error, "")}`);
       } finally {
         if (mounted.current && controllerRef.current === controller) setModeBusy(false);
       }
@@ -281,62 +234,6 @@ export function createPanel(ctx, createController) {
       }
     };
 
-    const transferConfig = async (direction, source = configText) => {
-      const controller = controllerRef.current;
-      const method = direction === "import" ? "importConfig" : "exportConfig";
-      if (!controller) return;
-      if (direction === "import" && ["planning", "executing", "escalated", "awaiting_plan_approval", "paused"].includes(latestState.current?.phase?.toLowerCase())) {
-        setConfigStatus("请先取消当前任务，再导入配置。");
-        return;
-      }
-      if (typeof controller[method] !== "function") {
-        setConfigStatus(`integration 尚未提供 ${method}()。`);
-        return;
-      }
-      if (direction === "import") {
-        try {
-          const parsed = JSON.parse(source);
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TypeError("object required");
-        } catch {
-          setConfigStatus("JSON 格式无效：配置必须是 JSON 对象，请检查编辑器文本。");
-          return;
-        }
-      }
-      const currentEngine = engineRef.current;
-      const generation = operationGeneration.current;
-      const isCurrent = () => mounted.current && controllerRef.current === controller && engineRef.current === currentEngine && generation === operationGeneration.current;
-      setConfigBusy(true);
-      setConfigStatus("");
-      try {
-        const result = direction === "import" ? await controller.importConfig(source) : await controller.exportConfig();
-        if (!isCurrent()) return;
-        if (direction === "export") {
-          const exported = typeof result === "string" ? JSON.parse(result) : result;
-          if (!exported || typeof exported !== "object" || Array.isArray(exported)) throw new TypeError("exportConfig() must return a JSON object or its JSON text.");
-          setConfigText(JSON.stringify(exported, null, 2));
-          setSettings(exported);
-        }
-        setConfigStatus(direction === "import" ? "配置已导入。" : "当前配置已载入编辑器。");
-        if (direction === "import") {
-          setSettings(JSON.parse(source));
-          setConfigText(source);
-          setConfigReady(true);
-          setControllerError("");
-          if (typeof currentEngine?.snapshot === "function") {
-            latestState.current = currentEngine.snapshot();
-            setState(latestState.current);
-          }
-        }
-      } catch (error) {
-        if (isCurrent()) {
-          // Provider keys belong only in the editor, never in activity or error logs.
-          setConfigStatus(`配置${direction === "import" ? "导入" : "读取"}失败：${configErrorText(error, source)}`);
-        }
-      } finally {
-        if (mounted.current && controllerRef.current === controller) setConfigBusy(false);
-      }
-    };
-
     return h(react, "div", { className: "oc-root" },
       h(react, "header", { className: "oc-head" },
         h(react, "div", null,
@@ -346,18 +243,6 @@ export function createPanel(ctx, createController) {
           state.activeRole ? `${state.activeRole} · ` : "",
           state.activeModel ?? "等待任务")),
       h(react, "div", { className: "oc-muted", style: { overflowWrap: "anywhere" } }, workspacePath || "请选择工作区"),
-      h(react, "div", { className: "oc-actions", role: "group", "aria-label": "角色模型配置" },
-        ...["planner", "executor"].map((role) => {
-          const provider = state.providers?.[role];
-          const model = provider?.model || settings?.[`${role}_model`];
-          const protocol = provider?.protocol || settings?.[`${role}_protocol`];
-          const reasoning = provider?.reasoning ?? settings?.[`${role}_reasoning`];
-          const label = role === "planner" ? "Planner" : "Executor";
-          return h(react, "span", { className: "oc-code", key: role,
-            title: `${label}: ${model || (configReady ? "请在设置中填写模型" : "读取配置中…")} [${reasonLabel(reasoning)}] · ${protocol ?? "未配置"}` },
-          `${label}: ${model || (configReady ? "请在设置中填写模型" : "读取配置中…")} [${reasonLabel(reasoning)}] · ${protocol ?? "未配置"}`);
-        })),
-      contextCards(react, state.contextMetrics),
       h(react, "div", { className: "oc-actions", role: "group", "aria-label": "计划审批模式" },
         h(react, "span", null, "计划审批"),
         ...(configReady ? ["auto", "review"].map((mode) => h(react, "button", {
@@ -366,6 +251,7 @@ export function createPanel(ctx, createController) {
         }, mode === "review" ? "Review" : "Auto")) : [h(react, "span", { className: "oc-muted", role: "status" }, ready ? "配置读取失败" : "读取配置中…")]),
       ),
 
+      configStatus ? h(react, "div", { role: "status", className: "oc-code" }, configStatus) : null,
       h(react, "form", { className: "oc-form", onSubmit: submit },
         h(react, "label", null, "任务或插话",
         h(react, "textarea", {
@@ -419,29 +305,6 @@ export function createPanel(ctx, createController) {
               h(react, "th", { scope: "row" }, role === "planner" ? "Planner" : "Executor"),
               ...["input_tokens", "output_tokens", "total_tokens"].map((field) => h(react, "td", { key: field }, state.usage?.[role]?.[field] ?? 0)),
               h(react, "td", null, `${state.usage?.[role]?.cached_input_tokens ?? 0} / ${state.usage?.[role]?.input_tokens ? ((state.usage[role].cached_input_tokens ?? 0) * 100 / state.usage[role].input_tokens).toFixed(1) : "0.0"}%`)))))),
-        h(react, "section", { className: "oc-section", "aria-label": "可视化设置" },
-          h(react, "div", { className: "oc-section-title" }, "模型与连接设置"),
-          settings ? SettingsFields(react, settings, setSettings, configBusy || running) : h(react, "p", { className: "oc-muted" }, "正在读取已保存配置…"),
-          h(react, "button", { className: "oc-button oc-button-primary", type: "button", disabled: !settings || !ready || configBusy || running,
-            onClick: () => transferConfig("import", JSON.stringify(settings)) }, "保存设置"),
-          configStatus ? h(react, "div", { role: "status", className: "oc-code" }, configStatus) : null),
-        h(react, "details", { className: "oc-section" },
-          h(react, "summary", { className: "oc-section-title" }, "高级 JSON 编辑"),
-          h(react, "p", { className: "oc-muted" }, "Planner / Executor 可独立配置 protocol（openai、openai_responses、anthropic、gemini、codex_cli）、base_url、api_key、model、reasoning 和 http_headers。codex_cli 使用本机 Codex CLI；codex_bin 默认 codex，codex_cwd 留空时使用当前工作区。Planner 强制 read-only，Executor 使用 workspace-write。HTTP 自定义 Header 按角色隔离；API Key 不会写入活动日志。"),
-          h(react, "textarea", {
-            className: "oc-textarea oc-code",
-            value: configText,
-            onChange: (event) => setConfigText(event.target.value),
-            "aria-label": "JSON 配置编辑器",
-            spellCheck: false,
-            autoComplete: "off",
-            rows: 16,
-            disabled: configBusy,
-          }),
-          h(react, "div", { className: "oc-actions" },
-            h(react, "button", { className: "oc-button", type: "button", disabled: !ready || configBusy, onClick: () => transferConfig("export") }, "读取当前配置"),
-            h(react, "button", { className: "oc-button oc-button-primary", type: "button", disabled: !ready || configBusy || running, onClick: () => transferConfig("import") }, "导入 JSON 配置")),
-          configStatus ? h(react, "div", { role: "status", className: "oc-code" }, configStatus) : null),
         controllerError ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, controllerError) : null,
         state.error ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, errorText(state.error)) : null,
         state.incident ? h(react, "section", { className: "oc-section" },

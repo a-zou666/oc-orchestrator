@@ -1,6 +1,6 @@
 import { createArtifact, updateStep as updateArtifactStep } from "../artifacts/index.js";
 
-import { buildHandoff, describeDiff } from "./context.js";
+import { buildHandoff, describeDiff, createCompactionCheckpoint, compactInteractionHistory, foldToolTranscript, estimateTokens } from "./context.js";
 
 const PLANNER_TOOLS = new Set(["read_file", "grep", "list_dir"]);
 const PHASE_TO_UI = {
@@ -14,7 +14,8 @@ const DEFAULT_REVIEW_INTERVAL = 6;
 const MAX_ACTIVITY = 16;
 const MAX_TOOL_OUTPUT = 5000;
 const MAX_DIFF = 200000;
-const MAX_CONTEXT = 40000;
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
+const MAX_CONTEXT_CHECKPOINTS = 12;
 
 class OrchestratorError extends Error {
   constructor(code, message, details) {
@@ -341,7 +342,9 @@ function clone(value) {
 
 export class OrchestratorEngine {
   constructor({ planner, executor, toolbox, onState, maxRounds = 24, reviewInterval = DEFAULT_REVIEW_INTERVAL,
-    planApprovalMode = "auto", maxEscalations = 3, maxToolsPerStep = 40 } = {}) {
+    planApprovalMode = "auto", maxEscalations = 3, maxToolsPerStep = 40,
+    autoCompactEnabled = true, autoCompactThreshold = 0.75, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
+    recentInteractionRounds = 4 } = {}) {
     if (!planner || typeof planner.complete !== "function") throw new TypeError("planner.complete must be a function.");
     if (!executor || typeof executor.complete !== "function") throw new TypeError("executor.complete must be a function.");
     if (!toolbox || typeof toolbox.definitions !== "function" || typeof toolbox.dispatch !== "function") {
@@ -352,6 +355,12 @@ export class OrchestratorEngine {
     if (!["auto", "review"].includes(planApprovalMode)) throw new TypeError("planApprovalMode must be auto or review.");
     if (!Number.isInteger(maxEscalations) || maxEscalations < 0) throw new TypeError("maxEscalations must be a non-negative integer.");
     if (!Number.isInteger(maxToolsPerStep) || maxToolsPerStep < 1) throw new TypeError("maxToolsPerStep must be a positive integer.");
+    if (typeof autoCompactEnabled !== "boolean") throw new TypeError("autoCompactEnabled must be a boolean.");
+    if (typeof autoCompactThreshold !== "number" || !Number.isFinite(autoCompactThreshold) || autoCompactThreshold < 0.4 || autoCompactThreshold > 0.95) {
+      throw new TypeError("autoCompactThreshold must be between 0.4 and 0.95.");
+    }
+    if (!Number.isSafeInteger(contextWindowTokens) || contextWindowTokens < 1) throw new TypeError("contextWindowTokens must be a positive safe integer.");
+    if (!Number.isInteger(recentInteractionRounds) || recentInteractionRounds < 1) throw new TypeError("recentInteractionRounds must be a positive integer.");
 
     this.planner = planner;
     this.executor = executor;
@@ -361,6 +370,10 @@ export class OrchestratorEngine {
     this.planApprovalMode = planApprovalMode;
     this.maxEscalations = maxEscalations;
     this.maxToolsPerStep = maxToolsPerStep;
+    this.autoCompactEnabled = autoCompactEnabled;
+    this.autoCompactThreshold = autoCompactThreshold;
+    this.contextWindowTokens = contextWindowTokens;
+    this.recentInteractionRounds = recentInteractionRounds;
     this.listeners = new Set();
     this.generation = 0;
     this._approvalSequence = 0;
@@ -372,7 +385,10 @@ export class OrchestratorEngine {
     this.stage = 0;
     this.toolTail = Promise.resolve();
     this.contextFrames = { planner: null, executor: null };
+    this.contextCompactionCounts = { shared: 0, planner: 0, executor: 0 };
+    this.contextCompactionCheckpoints = [];
     this.contextPruneCount = 0;
+    this.manualCompactionPending = false;
     this.state = {
       phase: "idle",
       uiPhase: null,
@@ -380,6 +396,7 @@ export class OrchestratorEngine {
       activeModel: null,
       activeRole: null,
       request: null,
+      originalRequest: null,
       artifact: null,
       pendingApproval: null,
       pendingPlanApproval: null,
@@ -400,10 +417,13 @@ export class OrchestratorEngine {
       workspaceRevision: 0,
       workspaceRefresh: null,
       failureHistory: [],
+      unresolvedErrors: [],
       executionSummary: null,
       recentActivity: [],
       diagnostics: [],
-      sessionContext: []
+      sessionContext: [],
+      historyArchive: null,
+      compactionCheckpoints: []
     };
     if (typeof onState === "function") this.listeners.add(onState);
   }
@@ -428,12 +448,15 @@ export class OrchestratorEngine {
     if (!interrupted) {
       this.contextFrames = { planner: null, executor: null };
       this.contextPruneCount = 0;
+      this.contextCompactionCounts = { shared: 0, planner: 0, executor: 0 };
+      this.contextCompactionCheckpoints = [];
     }
     this._invalidateActiveRun();
     const generation = this.generation;
     this.activeController = new AbortController();
     const runtime = {
       request: interrupted ? prior.request : text.trim(),
+      originalRequest: interrupted ? prior.originalRequest ?? prior.request : text.trim(),
       interruption: interrupted ? text.trim() : null,
       sessionContext: [...(prior.sessionContext ?? [])],
       auditAnswer: null,
@@ -455,8 +478,10 @@ export class OrchestratorEngine {
       activeModel: this._modelName(this.planner),
       activeRole: "planner",
       request: runtime.request,
+      originalRequest: runtime.originalRequest,
       userMessages: interrupted ? [...prior.userMessages, text.trim()] : [text.trim()],
-      sessionContext: [...(prior.sessionContext ?? []), { role: "user", content: text.trim() }].slice(-20),
+      sessionContext: [...(prior.sessionContext ?? []), { role: "user", content: text.trim() }],
+      historyArchive: prior.historyArchive ?? null,
       artifact: interrupted ? prior.artifact : null,
       pendingApproval: null,
       pendingPlanApproval: null,
@@ -467,6 +492,7 @@ export class OrchestratorEngine {
       diffSummary: interrupted ? prior.diffSummary : "No git diff captured.",
       checks: interrupted ? prior.checks : [],
       failureHistory: interrupted ? (prior.failureHistory ?? []) : [],
+      unresolvedErrors: interrupted ? (prior.unresolvedErrors ?? []) : [],
       latestError: interrupted ? prior.latestError : null,
       handoff,
       diffCaptured: interrupted ? prior.diffCaptured : false,
@@ -478,6 +504,7 @@ export class OrchestratorEngine {
       workspaceRevision: prior.workspaceRevision ?? 0,
       workspaceRefresh: prior.workspaceRefresh ?? null
     };
+    this._maybeAutoCompact("shared", generation);
     this._activity(interrupted ? "Planner auditing an interruption." : "Planner started read-only planning.");
     return this._run(runtime).catch((error) => {
       if (error instanceof StaleRun || !this._isCurrent(generation)) return this.snapshot();
@@ -516,6 +543,19 @@ export class OrchestratorEngine {
     this._emit();
     pending.resolve({ approved: approved === true, feedback: String(feedback ?? "").trim() });
     return true;
+  }
+
+  compress() {
+    this.manualCompactionPending = true;
+    const active = ["planning", "executing", "escalated"].includes(this.state.phase);
+    if (!active) {
+      this._maybeAutoCompact(null, this.generation, true);
+      this.manualCompactionPending = false;
+      return this.snapshot();
+    }
+    this._activity("Manual context compaction queued for the next complete model/tool boundary.");
+    this._emit();
+    return this.snapshot();
   }
 
   cancel() {
@@ -558,9 +598,10 @@ export class OrchestratorEngine {
             activeModel: null,
             activeRole: null,
             artifact: { ...this.state.artifact, status: "paused" },
-            sessionContext: [...this.state.sessionContext, { role: "assistant", content: safeSummary(decision.answer, 2000) }].slice(-20)
+            sessionContext: [...this.state.sessionContext, { role: "assistant", content: decision.answer }]
           };
           this._activity("Planner answered the interruption. Unfinished development remains frozen until a new audited request.");
+          this._compactShared();
           this._emit();
           return this.snapshot();
         } else if (mode === "escalation" || mode === "checkpoint") {
@@ -674,10 +715,11 @@ export class OrchestratorEngine {
     const definitions = this._planningDefinitions();
     const system = this._plannerPrompt(mode);
     const messages = [{ role: "user", content: this._plannerInput(runtime, mode, incident) }];
-    this._trackContext("planner", system, messages, definitions);
+    this._trackContext("planner", system, messages, definitions, true, () => this._plannerInput(runtime, mode, incident));
     let toolRound = 0;
 
     while (this._isCurrent(runtime.generation)) {
+      this._prepareContext(this.state.activeRole, runtime.generation);
       this._claimRound(runtime);
       let result;
       try {
@@ -738,11 +780,12 @@ export class OrchestratorEngine {
     const definitions = this._executorDefinitions();
     const system = this._executorPrompt();
     const messages = [{ role: "user", content: this._executorInput(runtime) }];
-    this._trackContext("executor", system, messages, definitions);
+    this._trackContext("executor", system, messages, definitions, true, () => this._executorInput(runtime));
     let stageCalls = 0;
     let stageRounds = 0;
 
     while (this._isCurrent(runtime.generation)) {
+      this._prepareContext(this.state.activeRole, runtime.generation);
       this._claimRound(runtime);
       let result;
       try {
@@ -812,7 +855,7 @@ export class OrchestratorEngine {
         const failed = !denied && !toolResultSucceeded(toolResult);
         if (!denied) {
           if (!failed && !/(?:update_plan|report_progress|update_step|mark_step|plan_progress)/i.test(call.name)) this._applyProgress(call.name, call.input, runtime.generation);
-          this._recordToolOutput(call.name, toolResult, runtime.generation);
+          this._recordToolOutput(call.name, toolResult, runtime.generation, call.input);
         }
         this._assertCurrent(runtime.generation);
         if (!denied && !failed && /(?:update_plan|report_progress|update_step|mark_step|plan_progress)/i.test(call.name)) this._applyProgress(call.name, call.input, runtime.generation);
@@ -883,10 +926,9 @@ export class OrchestratorEngine {
       }
       // Fold complete batches only, so both APIs always see paired tool calls/results.
       stageRounds += 1;
-      if (stageCalls >= this.reviewInterval || stageRounds >= this.reviewInterval || JSON.stringify(messages).length > MAX_CONTEXT) {
+      if (stageCalls >= this.reviewInterval || stageRounds >= this.reviewInterval) {
         this.state = { ...this.state, handoff: buildHandoff(this.state, "context_compaction") };
-        this.contextPruneCount += 1;
-        this._trackContext("executor", system, [{ role: "user", content: this._executorInput(runtime) }], definitions, false);
+        this._compactLocal("executor");
         this._activity("Executor batch finished; logs compacted for periodic Planner review.");
         this._emit();
         return { type: "checkpoint" };
@@ -1005,11 +1047,14 @@ export class OrchestratorEngine {
   _plannerInput(runtime, mode, incident) {
     const parts = [`User request: ${runtime.request}`];
     const history = runtime.sessionContext.filter((message) => message.role !== "user" || message.content !== runtime.request);
-    if (history.length) parts.push(`Recent session context:\n${JSON.stringify(history.slice(-20))}`);
+    if (history.length) parts.push(`Recent session context:\n${JSON.stringify(history)}`);
+    if (this.state.historyArchive) parts.push(`Archived interactions:\n${JSON.stringify(this.state.historyArchive)}`);
     if (runtime.interruption) parts.push(`New user message during execution: ${runtime.interruption}`);
     const subsequent = this.state.userMessages.slice(1).filter((message) => message !== runtime.interruption);
     if (subsequent.length) parts.push(`Subsequent user messages:\n${subsequent.map((message, index) => `${index + 1}. ${message}`).join("\n")}`);
     if (this.state.artifact) parts.push(`Current Implementation Plan Artifact:\n${JSON.stringify(this._planContext())}`);
+    parts.push(`Current verification and error invariants:\n${JSON.stringify({ checks: this.state.checks,
+      diffDigest: this.state.diffDigest, failures: this._unresolvedFailures(), latestError: this.state.latestError })}`);
     if (incident) parts.push(`Escalation/audit incident:\n${JSON.stringify({ reason: incident.reason, summary: incident.summary, stepId: incident.stepId })}`);
     if (incident || mode === "review") parts.push(`Execution review data:\n${this._compactHandoff(incident?.reason ?? "Review")}`);
     return parts.join("\n\n");
@@ -1031,13 +1076,15 @@ export class OrchestratorEngine {
   _executorInput(runtime, compact = null) {
     return [
       `User request: ${runtime.request}`,
-      runtime.sessionContext.length ? `Compact user/answer session context:\n${JSON.stringify(runtime.sessionContext.slice(-20))}` : "",
+      runtime.sessionContext.length ? `Compact user/answer session context:\n${JSON.stringify(runtime.sessionContext)}` : "",
+      this.state.historyArchive ? `Archived interactions:\n${JSON.stringify(this.state.historyArchive)}` : "",
       runtime.auditAnswer ? `Planner answer to interruption: ${runtime.auditAnswer}` : "",
       this.state.userMessages.length > 1 ? `Audited user messages:\n${this.state.userMessages.slice(1).join("\n")}` : "",
       this.state.artifact ? `Implementation Plan Artifact:\n${JSON.stringify(this._planContext())}` : "No validated plan is available.",
       `Verification results:\n${JSON.stringify(this._checkSnapshot(runtime))}`,
       `Current diff summary: ${this.state.diffSummary}`,
       `Latest actionable error: ${this.state.latestError ?? "none"}`,
+      `Unresolved failure evidence:\n${JSON.stringify(this._unresolvedFailures())}`,
       compact ? `Compact handoff:\n${compact}` : (this.state.handoff ? `Compact handoff:\n${this._compactHandoff("Executor resume")}` : "")
     ].filter(Boolean).join("\n\n");
   }
@@ -1167,7 +1214,7 @@ export class OrchestratorEngine {
           const message = safeSummary(failure.message ?? failure, 1000);
           this.state = { ...this.state, diagnostics: [...this.state.diagnostics, {
             at: new Date().toISOString(), source: "physical_tool", tool: call.name, generation: runtime.generation, message
-          }].slice(-20), latestError: message };
+          }], latestError: message };
           this._emit();
         }
         context.close();
@@ -1294,7 +1341,7 @@ export class OrchestratorEngine {
     this._emit();
   }
 
-  _recordToolOutput(name, result, generation) {
+  _recordToolOutput(name, result, generation, input = {}) {
     this._assertCurrent(generation);
     const lowName = name.toLowerCase();
     if (name === "git_diff" && toolResultSucceeded(result)) {
@@ -1316,6 +1363,10 @@ export class OrchestratorEngine {
       this._activity(`Captured git diff: ${this.state.diffSummary}.`);
     }
     const detail = safeSummary(result, 1000);
+    const identity = JSON.stringify({ name, input });
+    const unresolved = (this.state.unresolvedErrors ?? []).filter((entry) => entry.identity !== identity);
+    this.state = { ...this.state, unresolvedErrors: toolResultSucceeded(result) ? unresolved
+      : [...unresolved, { identity, name, summary: detail }].slice(-2) };
     if (/(?:error|fail|blocked)/i.test(detail) || !toolResultSucceeded(result)) {
       this.state = { ...this.state, latestError: detail };
     }
@@ -1348,7 +1399,7 @@ export class OrchestratorEngine {
         consecutiveFailures: check.consecutiveFailures,
         latest: safeSummary(check.latest ?? "", check.status === "passed" ? 300 : 1200)
       })),
-      failures: (this.state.failureHistory ?? []).slice(-2),
+      failures: this._unresolvedFailures(),
       changedFiles: this.state.changedFiles ?? [],
       diffDigest: this.state.diffDigest ?? this.state.diffSummary,
       diffPreview: safeSummary(diff, previewLimit),
@@ -1392,9 +1443,10 @@ export class OrchestratorEngine {
     this.state = {
       ...this.state,
       artifact: artifact ? { ...artifact, status: "completed", verification_results: clone(this.state.checks), diff_summary: this.state.diffSummary } : null,
-      sessionContext: [...this.state.sessionContext, { role: "assistant", content: safeSummary(answer, 2000) }].slice(-20),
+      sessionContext: [...this.state.sessionContext, { role: "assistant", content: String(answer) }],
       handoff: artifact ? buildHandoff(this.state, "complete") : null
     };
+    this._compactShared();
     this._setPhase("complete", generation, {
       activeRole: null,
       activeModel: null,
@@ -1465,8 +1517,8 @@ export class OrchestratorEngine {
 
   // Track the exact canonical request passed to the adapter, never expose its text.
   // Provider-specific wire framing and native CLI internal turns are not visible here.
-  _trackContext(role, system, messages, tools, emit = true) {
-    this.contextFrames[role] = { system, messages, tools, actualTokens: null, actualRequest: null };
+  _trackContext(role, system, messages, tools, emit = true, input = null) {
+    this.contextFrames[role] = { system, messages, tools, input, actualTokens: null, actualRequest: null };
     if (emit) this._emit();
   }
 
@@ -1480,33 +1532,128 @@ export class OrchestratorEngine {
     this._emit();
   }
 
+  _sharedLength() {
+    return JSON.stringify({ artifact: this.state.artifact, handoff: this.state.handoff,
+      userMessages: this.state.userMessages, sessionContext: this.state.sessionContext, historyArchive: this.state.historyArchive }).length;
+  }
+
+  _unresolvedFailures() {
+    const failures = (this.state.failureHistory ?? []).filter((failure) => !(this.state.checks ?? []).some((check) =>
+      check.status === "passed" && check.stepId === failure.stepId && check.cwd === failure.cwd && check.command === failure.command));
+    const entries = [...failures, ...(this.state.unresolvedErrors ?? [])];
+    const summaries = new Set();
+    return entries.reverse().filter((entry) => {
+      if (summaries.has(entry.summary)) return false;
+      summaries.add(entry.summary);
+      return true;
+    }).slice(0, 2).reverse();
+  }
+
+  _checkpoint(scope, before, after, archive) {
+    if (after >= before) return false;
+    const count = ++this.contextCompactionCounts[scope];
+    if (scope === "executor") this.contextPruneCount = count;
+    const checkpoint = createCompactionCheckpoint(scope, before, after, count, archive);
+    this.contextCompactionCheckpoints = [...this.contextCompactionCheckpoints, checkpoint].slice(-MAX_CONTEXT_CHECKPOINTS);
+    this.state = { ...this.state, compactionCheckpoints: clone(this.contextCompactionCheckpoints) };
+    this._activity(`${scope} context compacted: ${checkpoint.beforeTokens} → ${checkpoint.afterTokens} estimated Token.`);
+    return true;
+  }
+
+  _compactShared(force = false) {
+    const before = this._sharedLength();
+    if (!force && (!this.autoCompactEnabled || estimateTokens(before) < this.contextWindowTokens * this.autoCompactThreshold)) return false;
+    const history = compactInteractionHistory(this.state.sessionContext, this.state.originalRequest, this.recentInteractionRounds);
+    const users = compactInteractionHistory(this.state.userMessages, this.state.originalRequest, this.recentInteractionRounds);
+    const prior = this.state;
+    const archive = { archivedInteractions: (prior.historyArchive?.archivedInteractions ?? 0) + history.archive.archivedInteractions,
+      archiveSummary: [...(prior.historyArchive?.archiveSummary ?? []), ...history.archive.archiveSummary].slice(-8) };
+    // The live artifact/checks/diff remain authoritative. Never nest an old handoff inside another.
+    this.state = { ...prior, sessionContext: history.messages, userMessages: users.messages,
+      historyArchive: archive, handoff: prior.handoff ? JSON.parse(this._compactHandoff("auto_compaction")) : null };
+    const after = this._sharedLength();
+    if (after >= before) { this.state = prior; return false; }
+    if (this.runtime) {
+      this.runtime.sessionContext = compactInteractionHistory(this.runtime.sessionContext,
+        this.runtime.originalRequest, this.recentInteractionRounds).messages;
+    }
+    return this._checkpoint("shared", before, after, archive);
+  }
+
+  _compactLocal(role, force = false) {
+    const frame = this.contextFrames[role];
+    if (!frame) return false;
+    const length = () => JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools }).length;
+    const before = length();
+    if (!force && (!this.autoCompactEnabled || Math.max(estimateTokens(before), frame.actualTokens ?? 0) < this.contextWindowTokens * this.autoCompactThreshold)) return false;
+    const prior = [...frame.messages];
+    const folded = foldToolTranscript(prior, this.recentInteractionRounds);
+    const content = frame.input ? frame.input() : prior[0].content;
+    const archive = { ...folded.archive,
+      archivedRounds: (frame.archive?.archivedRounds ?? 0) + folded.archive.archivedRounds,
+      archivedMessages: (frame.archive?.archivedMessages ?? 0) + folded.archive.archivedMessages,
+      archiveSummary: [...(frame.archive?.archiveSummary ?? []), ...prior.slice(1, Math.max(1, prior.length - folded.messages.length + 1))
+      .slice(-8).map((message) => ({ role: message.role, name: message.name,
+        excerpt: safeSummary(message.content, 240) }))].slice(-8) };
+    const checkpointText = archive.archivedMessages ? `\n\nCompaction archive:\n${JSON.stringify(archive)}` : "";
+    frame.messages.splice(0, frame.messages.length, { ...prior[0], content: content + checkpointText }, ...folded.messages.slice(1));
+    const after = length();
+    if (after >= before) { frame.messages.splice(0, frame.messages.length, ...prior); return false; }
+    frame.archive = archive;
+    frame.actualTokens = null;
+    frame.actualRequest = null;
+    return this._checkpoint(role, before, after, archive);
+  }
+
+  _maybeAutoCompact(role, generation, force = false) {
+    this._assertCurrent(generation);
+    this._compactShared(force);
+    for (const scope of role && role !== "shared" ? [role] : ["planner", "executor"]) this._compactLocal(scope, force);
+  }
+
+  _prepareContext(role, generation) {
+    const force = this.manualCompactionPending;
+    this._maybeAutoCompact(role, generation, force);
+    if (force) {
+      // The inactive role's completed transcript is safe to fold as well.
+      this._compactLocal(role === "planner" ? "executor" : "planner", true);
+      this.manualCompactionPending = false;
+    }
+    this._emit();
+    this._assertCurrent(generation);
+  }
+
   _refreshContextMetrics() {
+    const limitCharacters = this.contextWindowTokens * 4;
     const measure = (characters, extra = {}) => ({
       characters, estimatedTokens: Math.ceil(characters / 4), actualTokens: null,
-      actualTokenScope: null, limitCharacters: MAX_CONTEXT, ratio: characters / MAX_CONTEXT,
+      actualTokenScope: null, limitCharacters, limitTokens: this.contextWindowTokens, ratio: characters / limitCharacters,
+      threshold: this.autoCompactThreshold, compactionCount: 0,
       pruneCount: 0, ...extra
     });
     const local = (role) => {
       const frame = this.contextFrames[role];
-      if (!frame) return measure(0, role === "executor" ? {
+      if (!frame) return measure(0, { compactionCount: this.contextCompactionCounts[role], ...(role === "executor" ? {
         pruneCount: this.contextPruneCount, windowCharacters: 0,
-        windowLimitCharacters: MAX_CONTEXT, windowRatio: 0
-      } : {});
+        windowLimitCharacters: limitCharacters, windowRatio: 0
+      } : {}) });
       const request = JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools });
       const windowCharacters = JSON.stringify(frame.messages).length;
       const actualTokens = request === frame.actualRequest ? frame.actualTokens : null;
       return measure(request.length, {
+        compactionCount: this.contextCompactionCounts[role],
         actualTokens, actualTokenScope: actualTokens === null ? null : "last_provider_completion",
         ...(role === "executor" ? { pruneCount: this.contextPruneCount, windowCharacters,
-          windowLimitCharacters: MAX_CONTEXT, windowRatio: windowCharacters / MAX_CONTEXT } : {})
+          windowLimitCharacters: limitCharacters, windowRatio: windowCharacters / limitCharacters } : {})
       });
     };
     const shared = JSON.stringify({ artifact: this.state.artifact, handoff: this.state.handoff,
-      userMessages: this.state.userMessages, sessionContext: this.state.sessionContext });
+      userMessages: this.state.userMessages, sessionContext: this.state.sessionContext, historyArchive: this.state.historyArchive });
     this.state = { ...this.state, contextMetrics: {
       estimateMethod: "ceil(characters / 4)",
-      limitKind: "monitoring_and_compaction_threshold_not_model_limit",
-      shared: measure(shared.length), planner: local("planner"), executor: local("executor")
+      limitKind: "configured_context_window", autoCompactEnabled: this.autoCompactEnabled,
+      compactionPending: this.manualCompactionPending, checkpoints: clone(this.contextCompactionCheckpoints),
+      shared: measure(shared.length, { compactionCount: this.contextCompactionCounts.shared }), planner: local("planner"), executor: local("executor")
     } };
   }
 

@@ -127,19 +127,18 @@ test("review forwards revision-bound feedback and approval, drops stale handlers
   assert.equal(view.calls.some(([name]) => name === "approve"), false, "plan review must never approve a tool token");
 });
 
-test("review and paused phases block JSON imports while mode switching and cancellation remain available", async (t) => {
+test("review and paused phases keep mode switching and cancellation in lightweight panel", async (t) => {
   const view = reviewPanel(); t.after(() => view.unmount());
-  const staleImport = view.button("导入 JSON 配置").props.onClick;
+  assert.doesNotMatch(view.text(), /导入 JSON 配置/);
   for (const phase of ["awaiting_plan_approval", "paused"]) {
     view.emit({ phase, uiPhase: null });
-    assert.equal(view.button("导入 JSON 配置").props.disabled, true);
+
     assert.equal(view.button("Review").props.disabled, false);
-    await staleImport();
-    assert.match(view.text(), /请先取消当前任务/);
+
     await view.button("Review").props.onClick();
     assert.equal(view.button("Review").props["aria-pressed"], true);
     view.button("取消执行").props.onClick();
-    assert.equal(view.button("导入 JSON 配置").props.disabled, false);
+
   }
   assert.equal(view.calls.filter(([name]) => name === "import").length, 0);
   assert.equal(view.calls.filter(([name]) => name === "cancel").length, 2);

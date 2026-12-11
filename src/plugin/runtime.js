@@ -1,3 +1,4 @@
+import { completeHostAgent, validateAgentCatalog } from "./host-agent.js";
 import { OrchestratorEngine } from "../core/orchestrator-engine.js";
 import { createProvider } from "../providers/index.js";
 import { createConfigStore } from "./config.js";
@@ -7,17 +8,21 @@ const ACTIVE_PHASES = new Set(["planning", "executing", "escalated", "awaiting_p
 const USAGE_FIELDS = ["input_tokens", "output_tokens", "total_tokens"];
 const emptyUsage = () => Object.fromEntries(USAGE_FIELDS.map((field) => [field, 0]));
 
-export function createRuntime(ctx, { settings } = {}) {
+export function createRuntime(ctx, { settings, settingsPollMs = 2000 } = {}) {
   let disposed = false;
   let configRevision = 0;
+  let configurationError = null;
   const controllers = new Set();
+  const workspaceControllers = new Map();
   const store = createConfigStore(ctx, {
     settings,
     onChange: (options) => {
+      configurationError = null;
       configRevision += 1;
       for (const controller of controllers) controller.setOptions(options);
     },
     onError: (error) => {
+      configurationError = error.message;
       console.error("[OC Orchestrator]", error.message);
       for (const controller of controllers) controller.configError(error.message);
     },
@@ -25,6 +30,33 @@ export function createRuntime(ctx, { settings } = {}) {
   const configListener = ctx.events.on("plugin-config://changed", (event) => {
     if (!disposed && event?.pluginId === ctx.pluginId && !store.ownsEvent(event)) return store.refresh();
   });
+
+  let settingsTimer;
+  let settingsFingerprint;
+  if (settings) {
+    const poll = async () => {
+      try {
+        const raw = await settings.read();
+        if (disposed) return;
+        const fingerprint = JSON.stringify(raw);
+        if (fingerprint !== settingsFingerprint) {
+          await store.refresh();
+          settingsFingerprint = fingerprint;
+        }
+      } catch (error) {
+        if (!disposed) {
+          settingsFingerprint = undefined;
+          // refresh records loadError as well as notifying views, so requests
+          // cannot proceed with a silently stale configuration.
+          try { await store.refresh(); }
+          catch (refreshError) { console.error("[OC Orchestrator] 共享设置同步失败", refreshError.message); }
+        }
+      } finally {
+        if (!disposed) settingsTimer = setTimeout(poll, settingsPollMs);
+      }
+    };
+    settingsTimer = setTimeout(poll, settingsPollMs);
+  }
 
   function createController({ workspacePath, onState, onEvent } = {}) {
     if (disposed) throw new Error("插件已释放。");
@@ -38,10 +70,13 @@ export function createRuntime(ctx, { settings } = {}) {
         configRevision,
         providers: Object.fromEntries(["planner", "executor"].map((role) => {
           const config = store.role(role);
-          return [role, { protocol: config.protocol, model: config.model, reasoning: config.reasoning }];
+          return [role, {
+            protocol: config.protocol, model: config.model, reasoning: config.reasoning,
+            engine: config.agent_engine, providerId: config.provider_id,
+          }];
         })),
       };
-      return store.sanitize({ ...state, ...providerState, usage });
+      return store.sanitize({ ...state, ...providerState, usage, configurationError });
     };
     function publish(state = engine.snapshot()) {
       if (closed || disposed) return;
@@ -102,7 +137,9 @@ export function createRuntime(ctx, { settings } = {}) {
           assertActive();
           let result;
           try {
-            result = await provider.complete(
+            result = store.role(role).protocol === "host_agent"
+              ? await completeHostAgent(ctx, { ...store.role(role), role, workspacePath }, completion, callOptions)
+              : await provider.complete(
               { ...store.role(role), role, cwd: store.role(role).codex_cwd || workspacePath }, completion.system, completion.messages, completion.tools,
               callOptions,
             );
@@ -134,7 +171,7 @@ export function createRuntime(ctx, { settings } = {}) {
         assertActive();
         if (ACTIVE_PHASES.has(engine.snapshot().phase)) throw new Error("请先取消当前任务，再导入配置。");
       },
-      configError(message) { safeEvent({ type: "configuration_error", message }); },
+      configError(message) { safeEvent({ type: "configuration_error", message }); publish(); },
       dispose() {
         if (closed) return;
         closed = true;
@@ -167,6 +204,7 @@ export function createRuntime(ctx, { settings } = {}) {
       approve(id, approved) { assertActive(); return engine.approve(id, approved); },
       approvePlan(id, approved, feedback = "") { assertActive(); return engine.approvePlan(id, approved, feedback); },
       cancel() { return exposeState(closed || disposed ? engine.snapshot() : engine.cancel()); },
+      compress() { assertActive(); return engine.compress(); },
       importConfig(text) {
         assertActive();
         return store.importConfig(text, { assertAllowed() {
@@ -201,20 +239,42 @@ export function createRuntime(ctx, { settings } = {}) {
       exportConfig: facade.exportConfig,
       approvePlan: facade.approvePlan,
       setPlanApprovalMode: facade.setPlanApprovalMode,
+      compress: facade.compress,
       dispose: owner.dispose,
     });
   }
 
   return {
     createController,
+    acquireController({ workspacePath, onState, onEvent } = {}) {
+      if (!workspacePath) throw new Error("OC 需要工作区路径。");
+      let entry = workspaceControllers.get(workspacePath);
+      if (!entry) {
+        const events = new Set();
+        const controller = createController({ workspacePath, onEvent: (event) => { for (const fn of events) fn(event); } });
+        entry = { controller, events };
+        workspaceControllers.set(workspacePath, entry);
+      }
+      if (onEvent) entry.events.add(onEvent);
+      const unsubscribe = onState ? entry.controller.engine.subscribe(onState) : () => {};
+      return { ...entry.controller, dispose() { unsubscribe(); entry.events.delete(onEvent); } };
+    },
+    exportConfig: () => store.exportConfig(),
+    importConfig: (text) => store.importConfig(text, { assertAllowed() { for (const controller of controllers) controller.assertConfigImportAllowed(); } }),
+    async catalog(workspacePath) {
+      if (typeof ctx.agent?.catalog !== "function" || typeof ctx.agent?.start !== "function") throw new Error("当前 CC GUI 缺少 ctx.agent.catalog/start；OC 禁止降级。");
+      return validateAgentCatalog(await ctx.agent.catalog(workspacePath));
+    },
     refreshConfig: () => store.refresh(),
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearTimeout(settingsTimer);
       configListener();
       try {
         for (const controller of [...controllers]) controller.dispose();
       } finally {
+        workspaceControllers.clear();
         store.dispose();
       }
     },

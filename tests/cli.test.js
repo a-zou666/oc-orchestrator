@@ -20,12 +20,30 @@ test("CLI status renders independent configured models, context and cumulative c
     contextMetrics: {
       shared: { characters: 4000, estimatedTokens: 1000, actualTokens: null, limitCharacters: 40000, ratio: .1 },
       planner: { characters: 8000, estimatedTokens: 2000, actualTokens: 1900, ratio: .2 },
-      executor: { characters: 12000, windowCharacters: 9000, estimatedTokens: 3000, ratio: .3, pruneCount: 2 },
+      executor: { characters: 12000, windowCharacters: 9000, estimatedTokens: 3000, ratio: .3, compactionCount: 2 },
     }, usage: { executor: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_input_tokens: 30 } },
   };
   const rendered = renderStatus(state);
-  for (const text of ["planner-model [medium]", "executor-model [low]", "executing", "Shared Context: 4000/40000", "估算 1000", "最近请求实际输入 1900", "剪枝窗口: 9000/40000", "已剪枝 2 次", "总计 120", "缓存 30 (30.00%)"]) assert.ok(rendered.includes(text), text);
+  for (const text of ["planner-model [medium]", "executor-model [low]", "executing", "Shared Context: 4000/40000", "估算 1000", "最近请求实际输入 1900", "已压缩 2 次", "总计 120", "缓存 30 (30.00%)"]) assert.ok(rendered.includes(text), text);
   assert.equal(reasoningLabel({ reasoning: { thinking: { budget_tokens: 2048 } } }), "budget 2048");
+});
+
+test("CLI renders host channel identity and actual compaction checkpoint savings for all scopes", () => {
+  const scopes = ["shared", "planner", "executor"];
+  const text = renderStatus({
+    providers: { planner: { protocol: "host_agent", engine: "pi", providerId: "configured", model: "host-model" } },
+    autoCompactThreshold: .8,
+    contextMetrics: {
+      ...Object.fromEntries(scopes.map((scope) => [scope, { characters: 400, estimatedTokens: 100, limitTokens: 1000, limitCharacters: 4000, ratio: .1, compactionCount: 3 }])),
+      checkpoints: scopes.map((scope) => ({ scope, beforeTokens: 800, afterTokens: 100, savedTokens: 700 })),
+      compactionPending: true,
+    },
+  });
+  assert.match(text, /host-model \[default\] \(pi \/ configured\)/);
+  assert.equal((text.match(/已压缩 3 次/g) ?? []).length, 3);
+  assert.equal((text.match(/800 → 100 Token · 节省 700 Token/g) ?? []).length, 3);
+  assert.match(text, /触发 80%/);
+  assert.match(text, /等待当前请求\/工具批次结束后压缩/);
 });
 
 test("Node host uses the same flat persistent settings and preserves argv without a shell", async () => {
@@ -64,6 +82,22 @@ test("CLI missing shared settings surfaces an explicit setup error", async () =>
   const dir = await mkdtemp(join(tmpdir(), "oc-cli-missing-"));
   try {
     await assert.rejects(run(process.execPath, [resolve("bin/oc.js"), "--status"], { env: { ...process.env, OC_SETTINGS_PATH: join(dir, "missing.json") } }), (error) => error.code === 1 && /未找到共享设置/.test(error.stderr));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("standalone CLI displays host selection but refuses to replace the missing host agent API", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "oc-cli-host-"));
+  try {
+    const path = join(dir, "settings.json");
+    await writeFile(path, JSON.stringify({ planner_protocol: "host_agent", planner_agent_engine: "pi", planner_provider_id: "configured", planner_model: "host-model", planner_reasoning: {} }));
+    const env = { ...process.env, OC_SETTINGS_PATH: path };
+    const status = await run(process.execPath, [resolve("bin/oc.js"), "--status"], { env });
+    assert.match(status.stdout, /host-model \[default\] \(pi \/ configured\)/);
+    await assert.rejects(run(process.execPath, [resolve("bin/oc.js"), "--prompt", "Answer without any replacement provider"], { env }), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /缺少 ctx.agent 能力.*禁止降级/);
+      return true;
+    });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

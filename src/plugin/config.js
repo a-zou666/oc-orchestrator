@@ -1,9 +1,10 @@
 const ROLES = ["planner", "executor"];
-const ROLE_FIELDS = ["protocol", "base_url", "api_key", "model", "reasoning", "http_headers", "codex_bin", "codex_cwd"];
+const ROLE_FIELDS = ["protocol", "base_url", "api_key", "model", "reasoning", "http_headers", "codex_bin", "codex_cwd", "agent_engine", "provider_id"];
 export const CONFIG_FIELDS = [
   ...ROLES.flatMap((role) => ROLE_FIELDS.map((field) => `${role}_${field}`)),
   "max_tool_rounds",
   "planApprovalMode", "max_escalations", "max_tools_per_step",
+  "auto_compact_enabled", "auto_compact_threshold", "context_window_tokens", "recent_interaction_rounds",
 ];
 
 export function defaultConfig() {
@@ -11,11 +12,15 @@ export function defaultConfig() {
     planner_protocol: "openai", planner_base_url: "https://api.openai.com/v1",
     planner_api_key: "", planner_model: "", planner_reasoning: { temperature: 0.2 }, planner_http_headers: {},
     planner_codex_bin: "codex", planner_codex_cwd: "",
+    planner_agent_engine: "", planner_provider_id: "",
     executor_protocol: "openai", executor_base_url: "https://api.openai.com/v1",
     executor_api_key: "", executor_model: "", executor_reasoning: { temperature: 0.2 }, executor_http_headers: {},
     executor_codex_bin: "codex", executor_codex_cwd: "",
+    executor_agent_engine: "", executor_provider_id: "",
     max_tool_rounds: 24,
     planApprovalMode: "auto", max_escalations: 3, max_tools_per_step: 40,
+    auto_compact_enabled: true, auto_compact_threshold: 0.75, context_window_tokens: 128000,
+    recent_interaction_rounds: 4,
   };
 }
 
@@ -163,22 +168,29 @@ function validate(config) {
   for (const role of ROLES) {
     const prefix = `${role}_`;
     const protocol = config[prefix + "protocol"];
-    if (!["openai", "openai_responses", "anthropic", "gemini", "codex_cli"].includes(protocol)) {
-      invalid(prefix + "protocol", "仅支持 openai / openai_responses / anthropic / gemini / codex_cli");
+    if (!["openai", "openai_responses", "anthropic", "gemini", "codex_cli", "host_agent"].includes(protocol)) {
+      invalid(prefix + "protocol", "仅支持 openai / openai_responses / anthropic / gemini / codex_cli / host_agent");
     }
-    if (protocol !== "codex_cli") baseURL(config[prefix + "base_url"], prefix + "base_url");
+    if (!["codex_cli", "host_agent"].includes(protocol)) baseURL(config[prefix + "base_url"], prefix + "base_url");
     for (const name of ["model", "api_key"]) {
       const value = config[prefix + name];
       if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value) || (value !== "" && !value.trim())) {
         invalid(prefix + name, "必须是字符串，且不得包含控制字符");
       }
     }
-    reasoning(config[prefix + "reasoning"], config[prefix + "protocol"], prefix + "reasoning");
+    if (protocol === "host_agent") {
+      if (!object(config[prefix + "reasoning"]) || Object.keys(config[prefix + "reasoning"]).length) invalid(prefix + "reasoning", "宿主 agent.start 不支持思考强度参数，仅允许默认值");
+      if (!config[prefix + "agent_engine"]) invalid(prefix + "agent_engine", "必须选择宿主渠道");
+    } else reasoning(config[prefix + "reasoning"], config[prefix + "protocol"], prefix + "reasoning");
     httpHeaders(config[prefix + "http_headers"], prefix + "http_headers");
     const bin = config[prefix + "codex_bin"];
     if (typeof bin !== "string" || !bin.trim() || /[\x00-\x1f\x7f]/.test(bin)) invalid(prefix + "codex_bin", "必须是有效的可执行文件名或路径");
     const cwd = config[prefix + "codex_cwd"];
     if (typeof cwd !== "string" || /[\x00-\x1f\x7f]/.test(cwd)) invalid(prefix + "codex_cwd", "必须是无控制字符的路径字符串");
+    for (const name of ["agent_engine", "provider_id"]) {
+      const value = config[prefix + name];
+      if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value)) invalid(prefix + name, "必须是无控制字符的字符串");
+    }
   }
   if (!Number.isInteger(config.max_tool_rounds) || config.max_tool_rounds < 4 || config.max_tool_rounds > 60) {
     invalid("max_tool_rounds", "必须是 4 到 60 的整数");
@@ -190,6 +202,17 @@ function validate(config) {
   if (!Number.isInteger(config.max_tools_per_step) || config.max_tools_per_step < 1 || config.max_tools_per_step > 1000) {
     invalid("max_tools_per_step", "必须是 1 到 1000 的整数");
   }
+  if (typeof config.auto_compact_enabled !== "boolean") invalid("auto_compact_enabled", "必须是 boolean");
+  if (typeof config.auto_compact_threshold !== "number" || !Number.isFinite(config.auto_compact_threshold) ||
+      config.auto_compact_threshold < 0.4 || config.auto_compact_threshold > 0.95) {
+    invalid("auto_compact_threshold", "必须是 0.4 到 0.95 之间的数字");
+  }
+  if (!Number.isSafeInteger(config.context_window_tokens) || config.context_window_tokens < 1024 || config.context_window_tokens > 2_000_000) {
+    invalid("context_window_tokens", "必须是 1024 到 2000000 之间的整数");
+  }
+  if (!Number.isSafeInteger(config.recent_interaction_rounds) || config.recent_interaction_rounds < 1 || config.recent_interaction_rounds > 20) {
+    invalid("recent_interaction_rounds", "必须是 1 到 20 之间的整数");
+  }
   return config;
 }
 
@@ -199,6 +222,10 @@ function engineOptions(config) {
     planApprovalMode: config.planApprovalMode,
     maxEscalations: config.max_escalations,
     maxToolsPerStep: config.max_tools_per_step,
+    autoCompactEnabled: config.auto_compact_enabled,
+    autoCompactThreshold: config.auto_compact_threshold,
+    contextWindowTokens: config.context_window_tokens,
+    recentInteractionRounds: config.recent_interaction_rounds,
   };
 }
 
@@ -262,7 +289,9 @@ export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}
         await settings.write(validate({ ...defaultConfig(), ...raw }));
       }
       remember(raw);
-      return { raw, next: { ...defaultConfig(), ...raw } };
+      const next = validate({ ...defaultConfig(), ...raw });
+      await syncHostConfig(next);
+      return { raw, next };
     }
     const values = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
     assertActive();
@@ -271,6 +300,38 @@ export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}
     const next = defaultConfig();
     for (const field of CONFIG_FIELDS) if (raw[field] != null) next[field] = raw[field];
     return { raw, next };
+  }
+  async function syncHostConfig(next) {
+    const values = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
+    assertActive();
+    const changed = CONFIG_FIELDS.filter((field, index) =>
+      JSON.stringify(values[index] ?? null) !== JSON.stringify(next[field] ?? null));
+    if (changed.length) await writeHostConfig(next, changed);
+  }
+  async function writeHostConfig(next, fields) {
+    const values = await Promise.all(fields.map((field) => ctx.storage.get(`config.${field}`)));
+    const previous = Object.fromEntries(fields.map((field, index) => [field, values[index]]));
+    const written = [];
+    try {
+      for (const field of fields) {
+        assertActive();
+        written.push(field);
+        await ctx.storage.set(`config.${field}`, next[field]);
+      }
+    } catch (error) {
+      const rollback = await Promise.allSettled(written.map((field) => previous[field] == null
+        ? ctx.storage.delete(`config.${field}`)
+        : ctx.storage.set(`config.${field}`, previous[field])));
+      const failed = rollback.filter((result) => result.status === "rejected").length;
+      throw new Error(`宿主配置同步失败${failed ? `，${failed} 项回滚失败` : "，已回滚"}：${redact(error?.message ?? "存储错误")}`);
+    }
+    return async () => {
+      const rollback = await Promise.allSettled(written.map((field) => previous[field] == null
+        ? ctx.storage.delete(`config.${field}`)
+        : ctx.storage.set(`config.${field}`, previous[field])));
+      const failed = rollback.filter((result) => result.status === "rejected").length;
+      if (failed) throw new Error(`宿主配置回滚失败，${failed} 项未能恢复。`);
+    };
   }
   function commit(next) {
     assertActive();
@@ -281,7 +342,10 @@ export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}
   }
   const refresh = () => {
     const result = enqueue(async () => {
-      try { commit(validate((await read()).next)); }
+      try {
+        const next = validate((await read()).next);
+        commit(next);
+      }
       catch (error) { loadError = safeError(error); throw error; }
     });
     // Event emitters may ignore listener promises; ready still surfaces this failure.
@@ -328,8 +392,17 @@ export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}
         const fields = Object.keys(patch).filter((field) => !(field.endsWith("_api_key") && patch[field] === ""));
         if (settings) {
           assertAllowed();
-          await settings.write(next);
-          commit(next);
+          const rollbackHost = await writeHostConfig(next, fields);
+          try {
+            await settings.write(next);
+            commit(next);
+          } catch (error) {
+            try { await rollbackHost(); }
+            catch (rollbackError) {
+              throw new Error(`共享配置保存失败：${redact(error?.message ?? "文件写入错误")}；${redact(rollbackError.message)}`);
+            }
+            throw error;
+          }
           await ctx.events.emit("plugin-config://changed", { pluginId: ctx.pluginId, source: eventSource });
           return { updatedFields: fields, message: "配置已保存，GUI 与 CLI 共用此设置。" };
         }

@@ -10,19 +10,21 @@ export function renderStatus(state) {
   const lines = ["OC Orchestrator"];
   for (const role of ["planner", "executor"]) {
     const provider = state.providers?.[role] ?? {};
-    lines.push(`${role === "planner" ? "Planner" : "Executor"}: ${provider.model || "未配置模型"} [${reasoningLabel(provider)}] (${provider.protocol || "未配置协议"})`);
+    const channel = provider.protocol === "host_agent" ? `${provider.engine}${provider.providerId ? ` / ${provider.providerId}` : ""}` : provider.protocol || "未配置渠道";
+    lines.push(`${role === "planner" ? "Planner" : "Executor"}: ${provider.model || "未配置模型"} [${reasoningLabel(provider)}] (${channel})`);
   }
   lines.push(`阶段: ${state.phase ?? "idle"}`);
   for (const [key, title] of [["shared", "Shared Context"], ["planner", "Planner Context"], ["executor", "Executor Context"]]) {
     const metric = state.contextMetrics?.[key] ?? {};
     const chars = metric.characters ?? 0;
-    const limit = metric.limitCharacters ?? 40000;
+    const limit = metric.limitCharacters ?? (state.contextWindowTokens ?? 128000) * 4;
     const ratio = metric.ratio ?? chars / limit;
     const tokens = metric.actualTokens == null ? "实际 Token 未提供" : `最近请求实际输入 ${metric.actualTokens} Token`;
-    lines.push(`${title}: ${chars}/${limit} 字符 (${(ratio * 100).toFixed(1)}%) · 估算 ${metric.estimatedTokens ?? Math.ceil(chars / 4)} Token · ${tokens}`);
-    if (key === "executor") lines.push(`  剪枝窗口: ${metric.windowCharacters ?? chars}/${metric.windowLimitCharacters ?? limit} 字符 · 已剪枝 ${metric.pruneCount ?? 0} 次`);
+    lines.push(`${title}: ${chars}/${limit} 字符 (${(ratio * 100).toFixed(1)}%) · 估算 ${metric.estimatedTokens ?? Math.ceil(chars / 4)} Token · ${tokens} · 已压缩 ${metric.compactionCount ?? 0} 次`);
+    const checkpoint = [...(state.contextMetrics?.checkpoints ?? [])].reverse().find((item) => item.scope === key);
+    if (checkpoint) lines.push(`  最近压缩: ${checkpoint.beforeTokens} → ${checkpoint.afterTokens} Token · 节省 ${checkpoint.savedTokens} Token`);
   }
-  lines.push("字符阈值为监控/剪枝阈值；Token 估算不代表模型硬上限。");
+  lines.push(`自动压缩: ${state.autoCompactEnabled === false ? "关闭" : "开启"} · 触发 ${((state.autoCompactThreshold ?? .75) * 100).toFixed(0)}%${state.contextMetrics?.compactionPending ? " · 等待当前请求/工具批次结束后压缩" : ""}。Token 按字符估算，实际输入单独列示。`);
   for (const role of ["planner", "executor"]) {
     const u = state.usage?.[role] ?? {};
     const cached = u.cached_input_tokens ?? 0;

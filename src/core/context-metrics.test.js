@@ -26,43 +26,37 @@ test("context metrics measure the full Planner request and shared state, with is
   assert.equal(state.contextMetrics.planner.actualTokenScope, "last_provider_completion");
   assert.equal(state.contextMetrics.executor.characters, 0);
   const shared = JSON.stringify({ artifact: state.artifact, handoff: state.handoff,
-    userMessages: state.userMessages, sessionContext: state.sessionContext });
+    userMessages: state.userMessages, sessionContext: state.sessionContext, historyArchive: state.historyArchive });
   assert.equal(state.contextMetrics.shared.characters, shared.length);
   assert.equal(state.contextMetrics.shared.actualTokens, null);
-  assert.equal(state.contextMetrics.shared.ratio, shared.length / 40000);
+  assert.equal(state.contextMetrics.shared.ratio, shared.length / (128000 * 4));
   state.contextMetrics.planner.characters = 0;
   assert.equal(engine.snapshot().contextMetrics.planner.characters, JSON.stringify(captured).length);
 });
 
-test("tool batch growth crosses the real Executor window threshold then drops after counted pruning", async () => {
+test("complete tool groups compact at the configured threshold while the recent round stays verbatim", async () => {
   const states = [];
-  let plannerCalls = 0;
-  let executorCalls = 0;
-  let unblock;
-  let entered;
-  const secondExecutor = new Promise((resolve) => { entered = resolve; });
+  let requests = 0;
   const engine = new OrchestratorEngine({
-    planner: { async complete() { return structured(plannerCalls++ === 0 ? plan : { type: "continue", summary: "Proceed" }); } },
-    executor: { async complete() {
-      if (executorCalls++ === 0) return { text: "", toolCalls: Array.from({ length: 9 }, (_, i) => ({ id: `read-${i}`, name: "read_file", input: { path: "file.txt" } })) };
-      entered();
-      return new Promise((resolve) => { unblock = resolve; });
-    } }, toolbox: board, reviewInterval: 20, maxRounds: 12,
+    planner: { async complete(_system, messages) {
+      requests++;
+      if (requests <= 3) return { text: "", toolCalls: [{ id: `r${requests}`, name: "read_file", input: {} }] };
+      const tools = messages.filter((message) => message.role === "tool");
+      assert.equal(tools.length, 1);
+      assert.equal(tools[0].content, JSON.stringify({ output: "x".repeat(4900) }));
+      assert.equal(tools[0].toolCallId, "r3");
+      return structured({ type: "answer", answer: "done" });
+    } }, executor: { async complete() { throw new Error("unexpected"); } }, toolbox: board,
+    contextWindowTokens: 3000, recentInteractionRounds: 1,
     onState: (state) => states.push(state)
   });
-  const run = engine.submit("Implement");
-  await secondExecutor;
-  const grown = states.find((state) => state.contextMetrics.executor.windowCharacters > 40000 && state.contextMetrics.executor.pruneCount === 0);
-  assert.ok(grown, "the last complete tool batch is visible before pruning");
-  const pruned = states.find((state) => state.contextMetrics.executor.pruneCount === 1);
-  assert.ok(pruned);
-  assert.ok(pruned.contextMetrics.executor.windowCharacters < grown.contextMetrics.executor.windowCharacters);
-  assert.equal(pruned.contextMetrics.executor.windowLimitCharacters, 40000);
-  assert.equal(pruned.contextMetrics.executor.actualTokens, null);
-  assert.equal(engine.snapshot().contextMetrics.executor.pruneCount, 1);
-  engine.cancel();
-  unblock(structured({ type: "execution_report" }));
-  await run;
+  const result = await engine.submit("Read, preserve my original constraints.");
+  assert.equal(result.phase, "complete");
+  assert.ok(result.contextMetrics.planner.compactionCount >= 1);
+  const checkpoint = result.compactionCheckpoints.find((item) => item.scope === "planner");
+  assert.ok(checkpoint.savedTokens > 0);
+  assert.ok(checkpoint.beforeTokens > checkpoint.afterTokens);
+  assert.ok(states.some((state) => state.contextMetrics.planner.compactionCount === 0));
 });
 
 test("new request invalidates the previous local actual token measurement", async () => {

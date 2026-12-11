@@ -1,102 +1,5 @@
-// src/ui/settings.js
-var h = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
-function reasonLabel(reasoning2 = {}) {
-  return reasoning2?.effort ?? reasoning2?.reasoning_effort ?? reasoning2?.thinkingConfig?.thinkingLevel ?? (reasoning2?.thinking?.type === "disabled" ? "none" : reasoning2?.thinking?.budget_tokens ?? reasoning2?.budget_tokens ?? reasoning2?.thinkingConfig?.thinkingBudget ?? "\u9ED8\u8BA4");
-}
-function changeReasoning(protocol, prior = {}, level, budget) {
-  const next = { ...prior };
-  for (const key of ["effort", "reasoning_effort", "thinking", "thinkingConfig", "budget_tokens"]) delete next[key];
-  if (protocol === "anthropic") {
-    next.thinking = level === "none" ? { type: "disabled" } : { type: "enabled", budget_tokens: Number(budget || 2048) };
-    if (level !== "none") next.max_tokens = Math.max(next.max_tokens ?? next.maxTokens ?? 4096, next.thinking.budget_tokens + 1024);
-  } else if (protocol === "gemini") next.thinkingConfig = level === "budget" ? { thinkingBudget: Number(budget || 2048) } : level === "none" ? { thinkingBudget: 0 } : { thinkingLevel: level };
-  else next[protocol === "codex_cli" ? "effort" : "reasoning_effort"] = level;
-  return next;
-}
-function SettingsFields(r, config, update, disabled) {
-  const set = (key, value) => update((prior) => ({ ...prior, [key]: value }));
-  const input = (label, value, onChange, options = {}) => h(
-    r,
-    "label",
-    { className: "oc-setting-field" },
-    label,
-    h(r, "input", { className: "oc-input", "aria-label": label, value: value ?? "", disabled, onChange: (event) => onChange(event.target.value), ...options })
-  );
-  const select = (label, value, values, onChange) => h(
-    r,
-    "label",
-    { className: "oc-setting-field" },
-    label,
-    h(r, "select", { className: "oc-input", "aria-label": label, value, disabled, onChange: (event) => onChange(event.target.value) }, ...values.map((entry) => h(r, "option", { key: entry, value: entry }, entry)))
-  );
-  return h(r, "div", { className: "oc-settings-grid" }, ...["planner", "executor"].map((role) => {
-    const label = role === "planner" ? "Planner\uFF08\u89C4\u5212\uFF09" : "Executor\uFF08\u6267\u884C\uFF09";
-    const key = (name) => `${role}_${name}`;
-    const protocol = config[key("protocol")] ?? "openai";
-    const reasoning2 = config[key("reasoning")] ?? {};
-    const budget = reasoning2.thinking?.budget_tokens ?? reasoning2.budget_tokens ?? reasoning2.thinkingConfig?.thinkingBudget ?? 2048;
-    const rawLevel = reasonLabel(reasoning2);
-    const level = protocol === "gemini" && rawLevel === 0 ? "none" : typeof rawLevel === "number" ? "budget" : rawLevel === "\u9ED8\u8BA4" ? "default" : rawLevel;
-    const headers = Object.entries(config[key("http_headers")] ?? {});
-    const saveHeaders = (rows) => set(key("http_headers"), Object.fromEntries(rows));
-    return h(
-      r,
-      "fieldset",
-      { className: "oc-settings-role", key: role, disabled },
-      h(r, "legend", null, label),
-      select(`${label} \u534F\u8BAE`, protocol, ["codex_cli", "openai_responses", "openai", "anthropic", "gemini"], (value) => update((prior) => ({ ...prior, [key("protocol")]: value, [key("reasoning")]: {} }))),
-      input(`${label} \u6A21\u578B`, config[key("model")], (value) => set(key("model"), value), { placeholder: "\u4F8B\u5982 gpt-6.1-sol" }),
-      select(`${label} Thinking / Reasoning`, level, protocol === "anthropic" ? ["default", "none", "budget"] : protocol === "gemini" ? ["default", "none", "low", "medium", "high", "budget"] : ["default", "none", "low", "medium", "high"], (value) => set(key("reasoning"), value === "default" ? {} : changeReasoning(protocol, reasoning2, value, budget))),
-      level === "budget" ? input(`${label} budget_tokens`, budget, (value) => set(key("reasoning"), changeReasoning(protocol, reasoning2, "budget", value)), { type: "number", min: protocol === "anthropic" ? 1024 : 0 }) : null,
-      protocol === "codex_cli" ? h(
-        r,
-        "div",
-        null,
-        input(`${label} Codex \u8DEF\u5F84`, config[key("codex_bin")] || "codex", (value) => set(key("codex_bin"), value)),
-        input(`${label} Codex \u5DE5\u4F5C\u76EE\u5F55`, config[key("codex_cwd")], (value) => set(key("codex_cwd"), value)),
-        h(r, "p", { className: "oc-muted" }, "CLI \u4F7F\u7528\u672C\u673A Codex \u51ED\u8BC1\u914D\u7F6E\uFF1B\u4EE5\u4E0B HTTP \u8BBE\u7F6E\u7528\u4E8E API \u534F\u8BAE\u3002")
-      ) : null,
-      input(`${label} Base URL`, config[key("base_url")], (value) => set(key("base_url"), value), { type: "url" }),
-      input(`${label} API Key`, config[key("api_key")], (value) => set(key("api_key"), value), { type: "password", autoComplete: "new-password", placeholder: "\u7559\u7A7A\u4FDD\u7559\u5DF2\u4FDD\u5B58\u7684\u5BC6\u94A5" }),
-      h(
-        r,
-        "div",
-        { className: "oc-setting-field" },
-        "\u81EA\u5B9A\u4E49 Header",
-        ...headers.map(([name, value], index) => h(
-          r,
-          "div",
-          { className: "oc-header-row", key: index },
-          input(`${label} Header ${index + 1} \u540D\u79F0`, name, (next) => saveHeaders(headers.map((row, at) => at === index ? [next, row[1]] : row))),
-          input(`${label} Header ${index + 1} \u503C`, value, (next) => saveHeaders(headers.map((row, at) => at === index ? [row[0], next] : row)), { type: "password", autoComplete: "off" }),
-          h(r, "button", { type: "button", className: "oc-button", disabled, onClick: () => saveHeaders(headers.filter((_, at) => at !== index)) }, "\u79FB\u9664")
-        )),
-        h(r, "button", { type: "button", className: "oc-button", disabled, onClick: () => saveHeaders([...headers, [`X-Custom-${headers.length + 1}`, ""]]) }, `${label} \u6DFB\u52A0 Header`)
-      )
-    );
-  }));
-}
-function contextCards(r, metrics) {
-  if (!metrics) return null;
-  return h(r, "div", { className: "oc-context-grid", "aria-label": "\u5B9E\u65F6\u4E0A\u4E0B\u6587" }, ...[["shared", "\u5171\u4EAB Shared"], ["planner", "Planner Local"], ["executor", "Executor Local"]].map(([role, label]) => {
-    const item = metrics[role] ?? {};
-    const ratio = role === "executor" ? item.windowRatio ?? item.ratio ?? 0 : item.ratio ?? 0;
-    return h(
-      r,
-      "section",
-      { className: "oc-context-card", key: role },
-      h(r, "strong", null, label),
-      h(r, "div", { className: "oc-code" }, `${item.characters ?? 0} \u5B57\u7B26 \xB7 \u2248${item.estimatedTokens ?? 0} Token`),
-      h(r, "div", { className: "oc-muted" }, item.actualTokens == null ? "\u5B9E\u6D4B\u8F93\u5165\uFF1A\u6682\u65E0" : `\u6700\u8FD1\u8BF7\u6C42\u5B9E\u6D4B\u8F93\u5165\uFF1A${item.actualTokens} Token`),
-      h(r, "progress", { value: Math.min(ratio, 1), max: 1, "aria-label": `${label} \u4E0A\u4E0B\u6587\u9608\u503C`, title: "\u76D1\u63A7/\u526A\u679D\u9608\u503C\uFF0C\u975E\u6A21\u578B\u4E0A\u4E0B\u6587\u4E0A\u9650" }),
-      h(r, "div", { className: "oc-muted" }, `${(ratio * 100).toFixed(1)}% / ${role === "executor" ? item.windowLimitCharacters ?? item.limitCharacters ?? 4e4 : item.limitCharacters ?? 4e4} \u5B57\u7B26\u76D1\u63A7\u9608\u503C`),
-      role === "executor" ? h(r, "div", { className: "oc-muted" }, `\u5C40\u90E8\u7A97\u53E3 ${item.windowCharacters ?? item.characters ?? 0} \u5B57\u7B26 \xB7 \u5DF2\u526A\u679D ${item.pruneCount ?? 0} \u6B21`) : null
-    );
-  }));
-}
-
 // src/ui/panel.js
-var h2 = (react, type, props, ...children) => react.createElement(type, props, ...children);
+var h = (react, type, props, ...children) => react.createElement(type, props, ...children);
 var PHASE_LABELS = {
   idle: "IDLE",
   planning: "PLANNING",
@@ -107,28 +10,6 @@ var PHASE_LABELS = {
   complete: "COMPLETE",
   error: "ERROR"
 };
-var CONFIG_EXAMPLE = JSON.stringify({
-  planner_protocol: "openai",
-  planner_base_url: "https://api.openai.com/v1",
-  planner_api_key: "",
-  planner_model: "",
-  planner_reasoning: { temperature: 0.2 },
-  planner_http_headers: {},
-  planner_codex_bin: "codex",
-  planner_codex_cwd: "",
-  executor_protocol: "anthropic",
-  executor_base_url: "https://api.anthropic.com",
-  executor_api_key: "",
-  executor_model: "",
-  executor_reasoning: { max_tokens: 4096 },
-  executor_http_headers: {},
-  executor_codex_bin: "codex",
-  executor_codex_cwd: "",
-  max_tool_rounds: 24,
-  planApprovalMode: "auto",
-  max_escalations: 3,
-  max_tools_per_step: 40
-}, null, 2);
 function errorText(error) {
   if (!error) return "";
   if (typeof error === "string") return error;
@@ -171,10 +52,7 @@ function createPanel(ctx, createController) {
     const [localActivity, setLocalActivity] = react.useState([]);
     const [controllerError, setControllerError] = react.useState("");
     const [ready, setReady] = react.useState(false);
-    const [configText, setConfigText] = react.useState(CONFIG_EXAMPLE);
-    const [settings, setSettings] = react.useState(null);
     const [configStatus, setConfigStatus] = react.useState("");
-    const [configBusy, setConfigBusy] = react.useState(false);
     const [configReady, setConfigReady] = react.useState(false);
     const [modeBusy, setModeBusy] = react.useState(false);
     const [planFeedback, setPlanFeedback] = react.useState({ id: null, text: "" });
@@ -192,10 +70,7 @@ function createPanel(ctx, createController) {
       setInput("");
       setLocalActivity([]);
       setControllerError("");
-      setConfigText(CONFIG_EXAMPLE);
-      setSettings(null);
       setConfigStatus("");
-      setConfigBusy(false);
       setConfigReady(false);
       setModeBusy(false);
       setPlanFeedback({ id: null, text: "" });
@@ -259,24 +134,6 @@ function createPanel(ctx, createController) {
         else if (engine && typeof engine.cancel === "function") engine.cancel();
       };
     }, [workspacePath]);
-    const providerSignature = JSON.stringify(state.providers ?? {});
-    react.useEffect(() => {
-      const controller = controllerRef.current;
-      let alive = true;
-      if (!configReady || typeof controller?.exportConfig !== "function") return;
-      Promise.resolve(controller.exportConfig()).then((value) => {
-        if (!alive || controllerRef.current !== controller) return;
-        const parsed = typeof value === "string" ? JSON.parse(value) : value;
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TypeError("\u914D\u7F6E\u5FC5\u987B\u4E3A\u5BF9\u8C61\u3002");
-        setSettings(parsed);
-        setConfigText(JSON.stringify(parsed, null, 2));
-      }).catch((error) => {
-        if (alive && controllerRef.current === controller) setConfigStatus(`\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25\uFF1A${configErrorText(error, "")}`);
-      });
-      return () => {
-        alive = false;
-      };
-    }, [configReady, providerSignature, state.configRevision, workspacePath]);
     const phase = String(state.uiPhase ?? PHASE_LABELS[state.phase] ?? "IDLE").toUpperCase();
     const artifact = state.artifact;
     const steps = Array.isArray(artifact?.steps) ? artifact.steps : [];
@@ -313,7 +170,7 @@ function createPanel(ctx, createController) {
         setPlanFeedback({ id: null, text: "" });
         setControllerError("");
       } catch (error) {
-        setControllerError(configErrorText(error, configText));
+        setControllerError(configErrorText(error, ""));
       }
     };
     const changeMode = async (mode) => {
@@ -329,7 +186,7 @@ function createPanel(ctx, createController) {
         await controller.setPlanApprovalMode(mode);
         if (mounted.current && controllerRef.current === controller) setConfigStatus(`\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F\u5DF2\u4FDD\u5B58\uFF1A${mode === "review" ? "Review" : "Auto"}\u3002`);
       } catch (error) {
-        if (mounted.current && controllerRef.current === controller) setConfigStatus(`\u6A21\u5F0F\u4FDD\u5B58\u5931\u8D25\uFF1A${configErrorText(error, configText)}`);
+        if (mounted.current && controllerRef.current === controller) setConfigStatus(`\u6A21\u5F0F\u4FDD\u5B58\u5931\u8D25\uFF1A${configErrorText(error, "")}`);
       } finally {
         if (mounted.current && controllerRef.current === controller) setModeBusy(false);
       }
@@ -359,76 +216,22 @@ function createPanel(ctx, createController) {
         setControllerError(errorText(error));
       }
     };
-    const transferConfig = async (direction, source = configText) => {
-      const controller = controllerRef.current;
-      const method = direction === "import" ? "importConfig" : "exportConfig";
-      if (!controller) return;
-      if (direction === "import" && ["planning", "executing", "escalated", "awaiting_plan_approval", "paused"].includes(latestState.current?.phase?.toLowerCase())) {
-        setConfigStatus("\u8BF7\u5148\u53D6\u6D88\u5F53\u524D\u4EFB\u52A1\uFF0C\u518D\u5BFC\u5165\u914D\u7F6E\u3002");
-        return;
-      }
-      if (typeof controller[method] !== "function") {
-        setConfigStatus(`integration \u5C1A\u672A\u63D0\u4F9B ${method}()\u3002`);
-        return;
-      }
-      if (direction === "import") {
-        try {
-          const parsed = JSON.parse(source);
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TypeError("object required");
-        } catch {
-          setConfigStatus("JSON \u683C\u5F0F\u65E0\u6548\uFF1A\u914D\u7F6E\u5FC5\u987B\u662F JSON \u5BF9\u8C61\uFF0C\u8BF7\u68C0\u67E5\u7F16\u8F91\u5668\u6587\u672C\u3002");
-          return;
-        }
-      }
-      const currentEngine = engineRef.current;
-      const generation = operationGeneration.current;
-      const isCurrent = () => mounted.current && controllerRef.current === controller && engineRef.current === currentEngine && generation === operationGeneration.current;
-      setConfigBusy(true);
-      setConfigStatus("");
-      try {
-        const result = direction === "import" ? await controller.importConfig(source) : await controller.exportConfig();
-        if (!isCurrent()) return;
-        if (direction === "export") {
-          const exported = typeof result === "string" ? JSON.parse(result) : result;
-          if (!exported || typeof exported !== "object" || Array.isArray(exported)) throw new TypeError("exportConfig() must return a JSON object or its JSON text.");
-          setConfigText(JSON.stringify(exported, null, 2));
-          setSettings(exported);
-        }
-        setConfigStatus(direction === "import" ? "\u914D\u7F6E\u5DF2\u5BFC\u5165\u3002" : "\u5F53\u524D\u914D\u7F6E\u5DF2\u8F7D\u5165\u7F16\u8F91\u5668\u3002");
-        if (direction === "import") {
-          setSettings(JSON.parse(source));
-          setConfigText(source);
-          setConfigReady(true);
-          setControllerError("");
-          if (typeof currentEngine?.snapshot === "function") {
-            latestState.current = currentEngine.snapshot();
-            setState(latestState.current);
-          }
-        }
-      } catch (error) {
-        if (isCurrent()) {
-          setConfigStatus(`\u914D\u7F6E${direction === "import" ? "\u5BFC\u5165" : "\u8BFB\u53D6"}\u5931\u8D25\uFF1A${configErrorText(error, source)}`);
-        }
-      } finally {
-        if (mounted.current && controllerRef.current === controller) setConfigBusy(false);
-      }
-    };
-    return h2(
+    return h(
       react,
       "div",
       { className: "oc-root" },
-      h2(
+      h(
         react,
         "header",
         { className: "oc-head" },
-        h2(
+        h(
           react,
           "div",
           null,
-          h2(react, "div", { className: "oc-title" }, "OC Orchestrator"),
-          h2(react, "div", { className: "oc-phase", role: "status", "aria-live": "polite" }, phase)
+          h(react, "div", { className: "oc-title" }, "OC Orchestrator"),
+          h(react, "div", { className: "oc-phase", role: "status", "aria-live": "polite" }, phase)
         ),
-        h2(
+        h(
           react,
           "div",
           { className: "oc-phase", title: state.activeModel ?? "" },
@@ -436,54 +239,32 @@ function createPanel(ctx, createController) {
           state.activeModel ?? "\u7B49\u5F85\u4EFB\u52A1"
         )
       ),
-      h2(react, "div", { className: "oc-muted", style: { overflowWrap: "anywhere" } }, workspacePath || "\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A"),
-      h2(
-        react,
-        "div",
-        { className: "oc-actions", role: "group", "aria-label": "\u89D2\u8272\u6A21\u578B\u914D\u7F6E" },
-        ...["planner", "executor"].map((role) => {
-          const provider = state.providers?.[role];
-          const model = provider?.model || settings?.[`${role}_model`];
-          const protocol = provider?.protocol || settings?.[`${role}_protocol`];
-          const reasoning2 = provider?.reasoning ?? settings?.[`${role}_reasoning`];
-          const label = role === "planner" ? "Planner" : "Executor";
-          return h2(
-            react,
-            "span",
-            {
-              className: "oc-code",
-              key: role,
-              title: `${label}: ${model || (configReady ? "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u586B\u5199\u6A21\u578B" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")} [${reasonLabel(reasoning2)}] \xB7 ${protocol ?? "\u672A\u914D\u7F6E"}`
-            },
-            `${label}: ${model || (configReady ? "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u586B\u5199\u6A21\u578B" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")} [${reasonLabel(reasoning2)}] \xB7 ${protocol ?? "\u672A\u914D\u7F6E"}`
-          );
-        })
-      ),
-      contextCards(react, state.contextMetrics),
-      h2(
+      h(react, "div", { className: "oc-muted", style: { overflowWrap: "anywhere" } }, workspacePath || "\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A"),
+      h(
         react,
         "div",
         { className: "oc-actions", role: "group", "aria-label": "\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F" },
-        h2(react, "span", null, "\u8BA1\u5212\u5BA1\u6279"),
-        ...configReady ? ["auto", "review"].map((mode) => h2(react, "button", {
+        h(react, "span", null, "\u8BA1\u5212\u5BA1\u6279"),
+        ...configReady ? ["auto", "review"].map((mode) => h(react, "button", {
           key: mode,
           className: "oc-button",
           type: "button",
           "aria-pressed": approvalMode === mode,
           disabled: !ready || modeBusy || !configReady,
           onClick: () => changeMode(mode)
-        }, mode === "review" ? "Review" : "Auto")) : [h2(react, "span", { className: "oc-muted", role: "status" }, ready ? "\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")]
+        }, mode === "review" ? "Review" : "Auto")) : [h(react, "span", { className: "oc-muted", role: "status" }, ready ? "\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")]
       ),
-      h2(
+      configStatus ? h(react, "div", { role: "status", className: "oc-code" }, configStatus) : null,
+      h(
         react,
         "form",
         { className: "oc-form", onSubmit: submit },
-        h2(
+        h(
           react,
           "label",
           null,
           "\u4EFB\u52A1\u6216\u63D2\u8BDD",
-          h2(react, "textarea", {
+          h(react, "textarea", {
             className: "oc-textarea",
             value: input,
             onChange: (event) => setInput(event.target.value),
@@ -494,34 +275,34 @@ function createPanel(ctx, createController) {
             "aria-label": running ? "\u5411 Planner \u53D1\u9001\u63D2\u8BDD" : "\u8F93\u5165\u4EFB\u52A1"
           })
         ),
-        h2(
+        h(
           react,
           "div",
           { className: "oc-actions" },
-          h2(react, "button", {
+          h(react, "button", {
             className: "oc-button oc-button-primary",
             type: "submit",
             disabled: !input.trim() || !ready || !configReady
           }, running ? "\u63D2\u8BDD\u5E76\u5BA1\u6838" : "\u53D1\u9001\u7ED9 Planner"),
-          running || activeApproval || planApproval ? h2(react, "button", {
+          running || activeApproval || planApproval ? h(react, "button", {
             className: "oc-button oc-button-danger",
             type: "button",
             onClick: cancel
           }, "\u53D6\u6D88\u6267\u884C") : null
         )
       ),
-      planApproval ? h2(
+      planApproval ? h(
         react,
         "section",
         { className: "oc-approval", "aria-live": "assertive" },
-        h2(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u8BA1\u5212\u5BA1\u6279"),
-        h2(react, "div", { className: "oc-code" }, `Implementation Plan \xB7 r${planApproval.revision} \xB7 ${planApproval.artifactId}`),
-        h2(
+        h(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u8BA1\u5212\u5BA1\u6279"),
+        h(react, "div", { className: "oc-code" }, `Implementation Plan \xB7 r${planApproval.revision} \xB7 ${planApproval.artifactId}`),
+        h(
           react,
           "label",
           null,
           "\u4FEE\u6539\u610F\u89C1",
-          h2(react, "textarea", {
+          h(react, "textarea", {
             className: "oc-textarea",
             "aria-label": "\u8BA1\u5212\u4FEE\u6539\u610F\u89C1",
             value: feedback,
@@ -529,193 +310,464 @@ function createPanel(ctx, createController) {
             placeholder: "\u63CF\u8FF0\u9700\u8981 Planner \u8C03\u6574\u7684\u5185\u5BB9"
           })
         ),
-        h2(
+        h(
           react,
           "div",
           { className: "oc-actions" },
-          h2(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approvePlan(true) }, "\u6279\u51C6\u6267\u884C"),
-          h2(react, "button", { className: "oc-button", type: "button", onClick: () => approvePlan(false) }, "\u6253\u56DE\u4FEE\u6539")
+          h(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approvePlan(true) }, "\u6279\u51C6\u6267\u884C"),
+          h(react, "button", { className: "oc-button", type: "button", onClick: () => approvePlan(false) }, "\u6253\u56DE\u4FEE\u6539")
         )
       ) : null,
-      activeApproval ? h2(
+      activeApproval ? h(
         react,
         "section",
         { className: "oc-approval", "aria-live": "assertive" },
-        h2(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u64CD\u4F5C\u5BA1\u6279"),
-        h2(react, "div", null, activeApproval.name ?? "\u5DE5\u5177\u64CD\u4F5C"),
-        activeApproval.input ? h2(react, "pre", { className: "oc-code", style: { maxHeight: 180, overflow: "auto" } }, JSON.stringify(activeApproval.input, null, 2)) : null,
-        h2(
+        h(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u64CD\u4F5C\u5BA1\u6279"),
+        h(react, "div", null, activeApproval.name ?? "\u5DE5\u5177\u64CD\u4F5C"),
+        activeApproval.input ? h(react, "pre", { className: "oc-code", style: { maxHeight: 180, overflow: "auto" } }, JSON.stringify(activeApproval.input, null, 2)) : null,
+        h(
           react,
           "div",
           { className: "oc-actions" },
-          h2(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approve(true) }, "\u6279\u51C6"),
-          h2(react, "button", { className: "oc-button", type: "button", onClick: () => approve(false) }, "\u62D2\u7EDD")
+          h(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approve(true) }, "\u6279\u51C6"),
+          h(react, "button", { className: "oc-button", type: "button", onClick: () => approve(false) }, "\u62D2\u7EDD")
         )
       ) : null,
-      h2(
+      h(
         react,
         "div",
         { className: "oc-scroll" },
-        h2(
+        h(
           react,
           "section",
           { className: "oc-section", "aria-label": "Token \u7528\u91CF" },
-          h2(react, "div", { className: "oc-section-title" }, "Token \u7528\u91CF"),
-          h2(
+          h(react, "div", { className: "oc-section-title" }, "Token \u7528\u91CF"),
+          h(
             react,
             "table",
             { className: "oc-code", style: { width: "100%" } },
-            h2(react, "thead", null, h2(react, "tr", null, ...["\u89D2\u8272", "\u8F93\u5165", "\u8F93\u51FA", "\u603B\u8BA1", "\u7F13\u5B58\u8F93\u5165 / \u5360\u6BD4"].map((label) => h2(react, "th", { key: label, scope: "col" }, label)))),
-            h2(react, "tbody", null, ...["planner", "executor"].map((role) => h2(
+            h(react, "thead", null, h(react, "tr", null, ...["\u89D2\u8272", "\u8F93\u5165", "\u8F93\u51FA", "\u603B\u8BA1", "\u7F13\u5B58\u8F93\u5165 / \u5360\u6BD4"].map((label) => h(react, "th", { key: label, scope: "col" }, label)))),
+            h(react, "tbody", null, ...["planner", "executor"].map((role) => h(
               react,
               "tr",
               { key: role },
-              h2(react, "th", { scope: "row" }, role === "planner" ? "Planner" : "Executor"),
-              ...["input_tokens", "output_tokens", "total_tokens"].map((field) => h2(react, "td", { key: field }, state.usage?.[role]?.[field] ?? 0)),
-              h2(react, "td", null, `${state.usage?.[role]?.cached_input_tokens ?? 0} / ${state.usage?.[role]?.input_tokens ? ((state.usage[role].cached_input_tokens ?? 0) * 100 / state.usage[role].input_tokens).toFixed(1) : "0.0"}%`)
+              h(react, "th", { scope: "row" }, role === "planner" ? "Planner" : "Executor"),
+              ...["input_tokens", "output_tokens", "total_tokens"].map((field) => h(react, "td", { key: field }, state.usage?.[role]?.[field] ?? 0)),
+              h(react, "td", null, `${state.usage?.[role]?.cached_input_tokens ?? 0} / ${state.usage?.[role]?.input_tokens ? ((state.usage[role].cached_input_tokens ?? 0) * 100 / state.usage[role].input_tokens).toFixed(1) : "0.0"}%`)
             )))
           )
         ),
-        h2(
-          react,
-          "section",
-          { className: "oc-section", "aria-label": "\u53EF\u89C6\u5316\u8BBE\u7F6E" },
-          h2(react, "div", { className: "oc-section-title" }, "\u6A21\u578B\u4E0E\u8FDE\u63A5\u8BBE\u7F6E"),
-          settings ? SettingsFields(react, settings, setSettings, configBusy || running) : h2(react, "p", { className: "oc-muted" }, "\u6B63\u5728\u8BFB\u53D6\u5DF2\u4FDD\u5B58\u914D\u7F6E\u2026"),
-          h2(react, "button", {
-            className: "oc-button oc-button-primary",
-            type: "button",
-            disabled: !settings || !ready || configBusy || running,
-            onClick: () => transferConfig("import", JSON.stringify(settings))
-          }, "\u4FDD\u5B58\u8BBE\u7F6E"),
-          configStatus ? h2(react, "div", { role: "status", className: "oc-code" }, configStatus) : null
-        ),
-        h2(
-          react,
-          "details",
-          { className: "oc-section" },
-          h2(react, "summary", { className: "oc-section-title" }, "\u9AD8\u7EA7 JSON \u7F16\u8F91"),
-          h2(react, "p", { className: "oc-muted" }, "Planner / Executor \u53EF\u72EC\u7ACB\u914D\u7F6E protocol\uFF08openai\u3001openai_responses\u3001anthropic\u3001gemini\u3001codex_cli\uFF09\u3001base_url\u3001api_key\u3001model\u3001reasoning \u548C http_headers\u3002codex_cli \u4F7F\u7528\u672C\u673A Codex CLI\uFF1Bcodex_bin \u9ED8\u8BA4 codex\uFF0Ccodex_cwd \u7559\u7A7A\u65F6\u4F7F\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\u3002Planner \u5F3A\u5236 read-only\uFF0CExecutor \u4F7F\u7528 workspace-write\u3002HTTP \u81EA\u5B9A\u4E49 Header \u6309\u89D2\u8272\u9694\u79BB\uFF1BAPI Key \u4E0D\u4F1A\u5199\u5165\u6D3B\u52A8\u65E5\u5FD7\u3002"),
-          h2(react, "textarea", {
-            className: "oc-textarea oc-code",
-            value: configText,
-            onChange: (event) => setConfigText(event.target.value),
-            "aria-label": "JSON \u914D\u7F6E\u7F16\u8F91\u5668",
-            spellCheck: false,
-            autoComplete: "off",
-            rows: 16,
-            disabled: configBusy
-          }),
-          h2(
-            react,
-            "div",
-            { className: "oc-actions" },
-            h2(react, "button", { className: "oc-button", type: "button", disabled: !ready || configBusy, onClick: () => transferConfig("export") }, "\u8BFB\u53D6\u5F53\u524D\u914D\u7F6E"),
-            h2(react, "button", { className: "oc-button oc-button-primary", type: "button", disabled: !ready || configBusy || running, onClick: () => transferConfig("import") }, "\u5BFC\u5165 JSON \u914D\u7F6E")
-          ),
-          configStatus ? h2(react, "div", { role: "status", className: "oc-code" }, configStatus) : null
-        ),
-        controllerError ? h2(react, "section", { className: "oc-section oc-error", role: "alert" }, controllerError) : null,
-        state.error ? h2(react, "section", { className: "oc-section oc-error", role: "alert" }, errorText(state.error)) : null,
-        state.incident ? h2(
+        controllerError ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, controllerError) : null,
+        state.error ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, errorText(state.error)) : null,
+        state.incident ? h(
           react,
           "section",
           { className: "oc-section" },
-          h2(react, "div", { className: "oc-section-title" }, "\u4EA4\u63A5 / \u5F02\u5E38\u6458\u8981"),
-          h2(react, "div", { className: "oc-code" }, state.incident.summary ?? state.incident.reason ?? "Planner \u6B63\u5728\u5BA1\u67E5")
+          h(react, "div", { className: "oc-section-title" }, "\u4EA4\u63A5 / \u5F02\u5E38\u6458\u8981"),
+          h(react, "div", { className: "oc-code" }, state.incident.summary ?? state.incident.reason ?? "Planner \u6B63\u5728\u5BA1\u67E5")
         ) : null,
-        state.answer ? h2(
+        state.answer ? h(
           react,
           "section",
           { className: "oc-section" },
-          h2(react, "div", { className: "oc-section-title" }, "Planner \u56DE\u590D"),
-          h2(react, "div", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, state.answer)
+          h(react, "div", { className: "oc-section-title" }, "Planner \u56DE\u590D"),
+          h(react, "div", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, state.answer)
         ) : null,
-        artifact ? h2(
+        artifact ? h(
           react,
           "section",
           { className: "oc-section" },
-          h2(react, "div", { className: "oc-section-title" }, `Implementation Plan \xB7 r${artifact.revision ?? 1}`),
-          h2(react, "div", { className: "oc-muted", role: "status" }, `${completed}/${steps.length} \u6B65\u5B8C\u6210 \xB7 ${progress}%`),
-          h2(react, "progress", { value: completed, max: Math.max(steps.length, 1), "aria-label": "\u8BA1\u5212\u5B8C\u6210\u8FDB\u5EA6", style: { width: "100%" } }),
-          h2(react, "div", { className: "oc-plan-list" }, ...steps.map((step) => h2(
+          h(react, "div", { className: "oc-section-title" }, `Implementation Plan \xB7 r${artifact.revision ?? 1}`),
+          h(react, "div", { className: "oc-muted", role: "status" }, `${completed}/${steps.length} \u6B65\u5B8C\u6210 \xB7 ${progress}%`),
+          h(react, "progress", { value: completed, max: Math.max(steps.length, 1), "aria-label": "\u8BA1\u5212\u5B8C\u6210\u8FDB\u5EA6", style: { width: "100%" } }),
+          h(react, "div", { className: "oc-plan-list" }, ...steps.map((step) => h(
             react,
             "div",
             { className: "oc-row", key: step.id },
-            h2(react, "span", { className: "oc-mark", "aria-label": step.status }, statusMark(step.status)),
-            h2(
+            h(react, "span", { className: "oc-mark", "aria-label": step.status }, statusMark(step.status)),
+            h(
               react,
               "div",
               null,
-              h2(react, "div", null, step.title ?? step.name ?? step.id),
-              step.description || step.details ? h2(react, "div", { className: "oc-muted" }, step.description ?? step.details) : null,
-              Array.isArray(step.verificationCommands ?? step.verification) && (step.verificationCommands ?? step.verification).length ? h2(react, "div", { className: "oc-code" }, (step.verificationCommands ?? step.verification).join("\n")) : null
+              h(react, "div", null, step.title ?? step.name ?? step.id),
+              step.description || step.details ? h(react, "div", { className: "oc-muted" }, step.description ?? step.details) : null,
+              Array.isArray(step.verificationCommands ?? step.verification) && (step.verificationCommands ?? step.verification).length ? h(react, "div", { className: "oc-code" }, (step.verificationCommands ?? step.verification).join("\n")) : null
             )
           ))),
-          h2(
+          h(
             react,
             "div",
             { className: "oc-section" },
-            h2(react, "div", { className: "oc-section-title" }, "\u9A8C\u6536\u547D\u4EE4"),
-            h2(react, "div", { className: "oc-code" }, (artifact.verificationCommands ?? artifact.verification_commands ?? artifact.verification ?? []).join("\n") || "\u6682\u65E0")
+            h(react, "div", { className: "oc-section-title" }, "\u9A8C\u6536\u547D\u4EE4"),
+            h(react, "div", { className: "oc-code" }, (artifact.verificationCommands ?? artifact.verification_commands ?? artifact.verification ?? []).join("\n") || "\u6682\u65E0")
           ),
-          h2(
+          h(
             react,
             "div",
             { className: "oc-section" },
-            h2(react, "div", { className: "oc-section-title" }, "\u91CD\u89C4\u5212\u6761\u4EF6"),
-            h2(react, "ul", null, ...(artifact.replanTriggers ?? artifact.replan_triggers ?? []).map((trigger, index) => h2(react, "li", { key: `${index}-${trigger}` }, trigger)))
+            h(react, "div", { className: "oc-section-title" }, "\u91CD\u89C4\u5212\u6761\u4EF6"),
+            h(react, "ul", null, ...(artifact.replanTriggers ?? artifact.replan_triggers ?? []).map((trigger, index) => h(react, "li", { key: `${index}-${trigger}` }, trigger)))
           )
         ) : null,
-        Array.isArray(state.checks) && state.checks.length ? h2(
+        Array.isArray(state.checks) && state.checks.length ? h(
           react,
           "section",
           { className: "oc-section" },
-          h2(react, "div", { className: "oc-section-title" }, "\u9A8C\u8BC1\u7ED3\u679C"),
-          h2(react, "div", { className: "oc-plan-list" }, ...state.checks.map((check, index) => h2(
+          h(react, "div", { className: "oc-section-title" }, "\u9A8C\u8BC1\u7ED3\u679C"),
+          h(react, "div", { className: "oc-plan-list" }, ...state.checks.map((check, index) => h(
             react,
             "div",
             { className: "oc-row", key: `${check.command}-${index}` },
-            h2(react, "span", { className: check.status === "passed" ? "oc-mark" : "oc-error" }, check.status === "passed" ? "\u2713" : check.status),
-            h2(
+            h(react, "span", { className: check.status === "passed" ? "oc-mark" : "oc-error" }, check.status === "passed" ? "\u2713" : check.status),
+            h(
               react,
               "div",
               null,
-              h2(react, "div", { className: "oc-code" }, check.command),
-              check.latest ? h2(react, "div", { className: "oc-muted" }, check.latest) : null
+              h(react, "div", { className: "oc-code" }, check.command),
+              check.latest ? h(react, "div", { className: "oc-muted" }, check.latest) : null
             )
           )))
         ) : null,
-        h2(
+        h(
           react,
           "section",
           { className: "oc-section" },
-          h2(react, "div", { className: "oc-section-title" }, "Git diff \xB7 ", state.diffSummary ?? "\u5C1A\u672A\u91C7\u96C6"),
-          state.diff ? h2(
+          h(react, "div", { className: "oc-section-title" }, "Git diff \xB7 ", state.diffSummary ?? "\u5C1A\u672A\u91C7\u96C6"),
+          state.diff ? h(
             react,
             "details",
             null,
-            h2(react, "summary", null, "\u67E5\u770B diff"),
-            h2(react, "pre", { className: "oc-code oc-diff" }, state.diff)
-          ) : h2(react, "div", { className: "oc-muted" }, "\u6267\u884C\u5668\u8C03\u7528 git_diff \u540E\u5C06\u5728\u8FD9\u91CC\u663E\u793A\u53D8\u66F4\u3002")
+            h(react, "summary", null, "\u67E5\u770B diff"),
+            h(react, "pre", { className: "oc-code oc-diff" }, state.diff)
+          ) : h(react, "div", { className: "oc-muted" }, "\u6267\u884C\u5668\u8C03\u7528 git_diff \u540E\u5C06\u5728\u8FD9\u91CC\u663E\u793A\u53D8\u66F4\u3002")
         ),
-        h2(
+        h(
           react,
           "section",
           { className: "oc-section" },
-          h2(react, "div", { className: "oc-section-title" }, "\u6D3B\u52A8"),
-          recent.length ? h2(react, "div", { className: "oc-activity-list", "aria-live": "polite" }, ...recent.map((item, index) => h2(
+          h(react, "div", { className: "oc-section-title" }, "\u6D3B\u52A8"),
+          recent.length ? h(react, "div", { className: "oc-activity-list", "aria-live": "polite" }, ...recent.map((item, index) => h(
             react,
             "div",
             { className: "oc-row", key: `${item.at ?? index}-${index}` },
-            h2(react, "span", { className: "oc-mark" }, "\xB7"),
-            h2(react, "div", null, item.message ?? String(item))
-          ))) : h2(react, "div", { className: "oc-muted" }, "\u6682\u65E0\u6D3B\u52A8")
+            h(react, "span", { className: "oc-mark" }, "\xB7"),
+            h(react, "div", null, item.message ?? String(item))
+          ))) : h(react, "div", { className: "oc-muted" }, "\u6682\u65E0\u6D3B\u52A8")
         )
       )
     );
   }
   return Panel;
+}
+
+// src/ui/settings.js
+var h2 = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
+function reasonLabel(reasoning2 = {}) {
+  return reasoning2?.effort ?? reasoning2?.reasoning_effort ?? reasoning2?.thinkingConfig?.thinkingLevel ?? (reasoning2?.thinking?.type === "disabled" ? "none" : reasoning2?.thinking?.budget_tokens ?? reasoning2?.budget_tokens ?? reasoning2?.thinkingConfig?.thinkingBudget ?? "\u9ED8\u8BA4");
+}
+function changeReasoning(protocol, prior = {}, level, budget) {
+  const next = { ...prior };
+  for (const key of ["effort", "reasoning_effort", "thinking", "thinkingConfig", "budget_tokens"]) delete next[key];
+  if (protocol === "anthropic") {
+    next.thinking = level === "none" ? { type: "disabled" } : { type: "enabled", budget_tokens: Number(budget || 2048) };
+    if (level !== "none") next.max_tokens = Math.max(next.max_tokens ?? next.maxTokens ?? 4096, next.thinking.budget_tokens + 1024);
+  } else if (protocol === "gemini") next.thinkingConfig = level === "budget" ? { thinkingBudget: Number(budget || 2048) } : level === "none" ? { thinkingBudget: 0 } : { thinkingLevel: level };
+  else next[protocol === "codex_cli" ? "effort" : "reasoning_effort"] = level;
+  return next;
+}
+function SettingsFields(r, config, update, disabled, catalog = []) {
+  const set = (key, value) => update((prior) => ({ ...prior, [key]: value }));
+  const input = (label, value, callback, props = {}) => h2(
+    r,
+    "label",
+    { className: "oc-setting-field" },
+    label,
+    h2(r, "input", { className: "oc-input", "aria-label": label, value: value ?? "", disabled, onChange: (e) => callback(e.target.value), ...props })
+  );
+  const select = (label, value, choices, callback) => h2(
+    r,
+    "label",
+    { className: "oc-setting-field" },
+    label,
+    h2(
+      r,
+      "select",
+      { className: "oc-input", "aria-label": label, value, disabled, onChange: (e) => callback(e.target.value) },
+      ...choices.map(([id, text, unavailable]) => h2(r, "option", { key: id, value: id, disabled: unavailable }, text))
+    )
+  );
+  return h2(
+    r,
+    "div",
+    { className: "oc-settings-grid" },
+    ...["planner", "executor"].map((role) => {
+      const label = role === "planner" ? "Planner\uFF08\u89C4\u5212\uFF09" : "Executor\uFF08\u6267\u884C\uFF09";
+      const key = (name) => `${role}_${name}`;
+      const protocol = config[key("protocol")];
+      const native = protocol === "host_agent";
+      const selected = native ? JSON.stringify([config[key("agent_engine")], config[key("provider_id")]]) : "custom";
+      const channels = catalog.flatMap((entry2) => entry2.providers.map((provider) => [JSON.stringify([entry2.engine, provider.id]), `${entry2.label} \xB7 ${provider.label}${!entry2.readOnly ? "\uFF08\u4E0D\u652F\u6301\u53EA\u8BFB\u5DE5\u5177\u7F16\u6392\uFF09" : ""}`, !entry2.available || !entry2.readOnly]));
+      const entry = catalog.find((item) => item.engine === config[key("agent_engine")]);
+      const models = (entry?.models ?? []).filter((item) => !item.provider || item.provider === config[key("provider_id")]);
+      const reasoning2 = config[key("reasoning")] ?? {};
+      const rawLevel = reasonLabel(reasoning2);
+      const level = typeof rawLevel === "number" ? "budget" : rawLevel === "\u9ED8\u8BA4" ? "default" : rawLevel;
+      const budget = reasoning2.thinking?.budget_tokens ?? reasoning2.budget_tokens ?? reasoning2.thinkingConfig?.thinkingBudget ?? 2048;
+      const headers = Object.entries(config[key("http_headers")] ?? {});
+      return h2(
+        r,
+        "fieldset",
+        { className: "oc-settings-role", key: role, disabled },
+        h2(r, "legend", null, label),
+        select(`${label} \u6E20\u9053`, selected, [["", "\u8BF7\u9009\u62E9\u5BBF\u4E3B\u6E20\u9053", true], ...channels, ["custom", "\u81EA\u5B9A\u4E49\u76F4\u8FDE API / CLI"]], (value) => update((prior) => {
+          if (value === "custom") return { ...prior, [key("protocol")]: "openai_responses", [key("agent_engine")]: "", [key("provider_id")]: "", [key("reasoning")]: {} };
+          const [engine, provider] = JSON.parse(value);
+          return { ...prior, [key("protocol")]: "host_agent", [key("agent_engine")]: engine, [key("provider_id")]: provider, [key("model")]: "", [key("reasoning")]: {} };
+        })),
+        native ? select(`${label} \u6A21\u578B`, config[key("model")], [["", "\u8BF7\u9009\u62E9\u6A21\u578B", true], ...models.map((model) => [model.id, model.label])], (value) => set(key("model"), value)) : input(`${label} \u6A21\u578B`, config[key("model")], (value) => set(key("model"), value)),
+        select(`${label} Thinking / Reasoning`, level, (native ? ["default"] : protocol === "anthropic" ? ["default", "none", "budget"] : ["default", "none", "low", "medium", "high", ...protocol === "gemini" ? ["budget"] : []]).map((value) => [value, value === "default" ? "\u9ED8\u8BA4\uFF08\u5BBF\u4E3B\u6E20\u9053\u7531 CLI \u914D\u7F6E\u51B3\u5B9A\uFF09" : value]), (value) => set(key("reasoning"), value === "default" ? {} : changeReasoning(protocol, reasoning2, value, budget))),
+        native ? h2(r, "p", { className: "oc-muted" }, "\u5BBF\u4E3B agent.start \u4E0D\u652F\u6301\u8986\u76D6\u601D\u8003\u5F3A\u5EA6\u3002\u4EC5\u652F\u6301\u53EA\u8BFB\u6E20\u9053\uFF1B\u5199\u5165\u7531 OC \u5BA1\u6279\u5DE5\u5177\u6267\u884C\u3002") : h2(
+          r,
+          "details",
+          { className: "oc-section" },
+          h2(r, "summary", null, "\u81EA\u5B9A\u4E49\u8FDE\u63A5\u53C2\u6570"),
+          select(`${label} \u534F\u8BAE`, protocol, ["openai_responses", "openai", "anthropic", "gemini", "codex_cli"].map((value) => [value, value]), (value) => update((prior) => ({ ...prior, [key("protocol")]: value, [key("reasoning")]: {} }))),
+          level === "budget" ? input(`${label} budget_tokens`, budget, (value) => set(key("reasoning"), changeReasoning(protocol, reasoning2, "budget", value)), { type: "number", min: 0 }) : null,
+          protocol === "codex_cli" ? input(`${label} Codex \u8DEF\u5F84`, config[key("codex_bin")], (value) => set(key("codex_bin"), value)) : null,
+          input(`${label} Base URL`, config[key("base_url")], (value) => set(key("base_url"), value), { type: "url" }),
+          input(`${label} API Key`, config[key("api_key")], (value) => set(key("api_key"), value), { type: "password", autoComplete: "new-password", placeholder: "\u7559\u7A7A\u4FDD\u7559\u5DF2\u4FDD\u5B58\u5BC6\u94A5" }),
+          ...headers.map(([name, value], index) => h2(
+            r,
+            "div",
+            { className: "oc-header-row", key: index },
+            input(`${label} Header ${index + 1} \u540D\u79F0`, name, (next) => set(key("http_headers"), Object.fromEntries(headers.map((row, i) => i === index ? [next, row[1]] : row)))),
+            input(`${label} Header ${index + 1} \u503C`, value, (next) => set(key("http_headers"), Object.fromEntries(headers.map((row, i) => i === index ? [row[0], next] : row))), { type: "password" }),
+            h2(r, "button", { className: "oc-button", type: "button", onClick: () => set(key("http_headers"), Object.fromEntries(headers.filter((_, i) => i !== index))) }, "\u79FB\u9664")
+          )),
+          h2(r, "button", { className: "oc-button", type: "button", onClick: () => set(key("http_headers"), { ...config[key("http_headers")], [`X-Custom-${headers.length + 1}`]: "" }) }, `${label} \u6DFB\u52A0 Header`)
+        )
+      );
+    }),
+    h2(
+      r,
+      "fieldset",
+      { className: "oc-settings-role", disabled },
+      h2(r, "legend", null, "\u7F16\u6392\u4E0E\u538B\u7F29"),
+      h2(r, "label", { className: "oc-setting-field" }, h2(r, "input", { type: "checkbox", checked: config.auto_compact_enabled, onChange: (e) => set("auto_compact_enabled", e.target.checked) }), "\u81EA\u52A8\u538B\u7F29"),
+      input("\u538B\u7F29\u89E6\u53D1\u9608\u503C (%)", Math.round(config.auto_compact_threshold * 100), (value) => set("auto_compact_threshold", Number(value) / 100), { type: "number", min: 40, max: 95 }),
+      input("\u4E0A\u4E0B\u6587\u7A97\u53E3 Token \u4E0A\u9650", config.context_window_tokens, (value) => set("context_window_tokens", Number(value)), { type: "number", min: 1024, max: 2e6 }),
+      select("\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F", config.planApprovalMode, [["auto", "Auto"], ["review", "Review"]], (value) => set("planApprovalMode", value))
+    )
+  );
+}
+function createSettings(ctx, runtime) {
+  const r = ctx.react;
+  return function Settings() {
+    const [config, setConfig] = r.useState(null);
+    const [catalog, setCatalog] = r.useState([]);
+    const [message, setMessage] = r.useState("");
+    const [busy, setBusy] = r.useState(false);
+    const mounted = r.useRef(false);
+    r.useEffect(() => {
+      let alive = true;
+      mounted.current = true;
+      Promise.all([runtime.exportConfig(), ctx.workspace.getMetadata().then((meta) => runtime.catalog(meta.path))]).then(([text, entries]) => {
+        if (alive) {
+          setConfig(JSON.parse(text));
+          setCatalog(entries);
+        }
+      }).catch((error) => {
+        if (alive) setMessage(error.message);
+      });
+      return () => {
+        alive = false;
+        mounted.current = false;
+      };
+    }, []);
+    const save = async (e) => {
+      e.preventDefault();
+      setBusy(true);
+      setMessage("");
+      try {
+        await runtime.importConfig(JSON.stringify(config));
+        if (mounted.current) setMessage("\u5DF2\u4FDD\u5B58\uFF0CGUI \u4E0E CLI \u540C\u6B65\u3002");
+      } catch (error) {
+        if (mounted.current) setMessage(error.message);
+      } finally {
+        if (mounted.current) setBusy(false);
+      }
+    };
+    return h2(
+      r,
+      "form",
+      { className: "oc-settings", onSubmit: save },
+      config ? SettingsFields(r, config, setConfig, busy, catalog) : h2(r, "p", null, message ? "\u8BBE\u7F6E\u4E0E\u5BBF\u4E3B\u6E20\u9053\u8BFB\u53D6\u5931\u8D25\u3002" : "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u4E0E\u5BBF\u4E3B\u6E20\u9053\u2026"),
+      h2(r, "button", { className: "oc-button oc-button-primary", type: "submit", disabled: !config || busy }, "\u4FDD\u5B58\u8BBE\u7F6E"),
+      message ? h2(r, "p", { role: "status", className: "oc-code" }, message) : null
+    );
+  };
+}
+
+// src/ui/capsule.js
+var h3 = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
+function compactView(r, state, actions, busy = false, popoverProps = {}) {
+  const metrics = state.contextMetrics ?? {};
+  const steps = state.artifact?.steps ?? [];
+  const usage = ["planner", "executor"].reduce((sum, role) => {
+    for (const field of Object.keys(sum)) sum[field] += state.usage?.[role]?.[field] ?? 0;
+    return sum;
+  }, { input_tokens: 0, total_tokens: 0, cached_input_tokens: 0 });
+  return h3(
+    r,
+    "div",
+    { className: "oc-popover", role: "dialog", "aria-label": "OC \u7F16\u6392\u4FE1\u606F", ...popoverProps },
+    h3(
+      r,
+      "header",
+      { className: "oc-head" },
+      h3(r, "strong", null, state.uiPhase ?? state.phase ?? "idle"),
+      h3(r, "button", { className: "oc-button", type: "button", "aria-label": "\u6253\u5F00 OC \u8BBE\u7F6E", onClick: actions.settings }, "\u2699\uFE0F")
+    ),
+    state.configurationError ? h3(r, "div", { role: "alert", className: "oc-error" }, state.configurationError) : null,
+    ...["planner", "executor"].map((role) => {
+      const provider = state.providers?.[role] ?? {};
+      return h3(r, "div", { key: role, className: "oc-code" }, `${role === "planner" ? "Planner" : "Executor"}: ${provider.engine || provider.protocol || "\u8BFB\u53D6\u4E2D"}${provider.providerId ? " \xB7 " + provider.providerId : ""} \xB7 ${provider.model || "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u9009\u62E9\u6A21\u578B"} [${reasonLabel(provider.reasoning)}]`);
+    }),
+    ...[["shared", "Shared \u5171\u4EAB"], ["planner", "Planner"], ["executor", "Executor"]].map(([scope, label]) => {
+      const item = metrics[scope] ?? {};
+      const ratio = item.ratio ?? 0;
+      return h3(
+        r,
+        "div",
+        { key: scope, className: "oc-meter" },
+        h3(r, "div", { className: "oc-meter-label" }, h3(r, "span", null, label), h3(r, "span", null, `\u2248${item.estimatedTokens ?? 0} Token \xB7 ${(ratio * 100).toFixed(1)}% \xB7 \u538B\u7F29 ${item.compactionCount ?? 0} \u6B21`)),
+        h3(r, "progress", { value: Math.min(1, ratio), max: 1, "aria-label": `${label} \u4E0A\u4E0B\u6587\u5360\u6BD4` }),
+        h3(r, "small", { className: "oc-muted" }, `${item.characters ?? 0} \u5B57\u7B26${item.actualTokens == null ? "" : ` \xB7 \u6700\u8FD1\u63A5\u53E3\u8F93\u5165 ${item.actualTokens} Token`}`)
+      );
+    }),
+    metrics.compactionPending ? h3(r, "small", { role: "status", className: "oc-muted" }, "\u538B\u7F29\u5DF2\u6392\u961F\uFF0C\u5C06\u5728\u5F53\u524D\u6A21\u578B/\u5DE5\u5177\u56DE\u5408\u7ED3\u675F\u540E\u6267\u884C\u3002") : null,
+    h3(
+      r,
+      "div",
+      { className: "oc-actions" },
+      h3(r, "button", { className: "oc-button", type: "button", disabled: busy || metrics.compactionPending, onClick: actions.compress }, "\u7ACB\u5373\u538B\u7F29"),
+      h3(r, "span", null, `Plan ${steps.filter((step) => step.status === "completed").length}/${steps.length}`),
+      h3(
+        r,
+        "select",
+        { className: "oc-input oc-mode", "aria-label": "\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F", value: state.planApprovalMode ?? "auto", disabled: busy, onChange: (e) => actions.mode(e.target.value) },
+        h3(r, "option", { value: "auto" }, "Auto"),
+        h3(r, "option", { value: "review" }, "Review")
+      )
+    ),
+    h3(r, "small", { className: "oc-muted" }, `\u7D2F\u8BA1 ${usage.total_tokens} Token \xB7 \u7F13\u5B58 ${usage.cached_input_tokens} (${usage.input_tokens ? (usage.cached_input_tokens / usage.input_tokens * 100).toFixed(1) : "0.0"}%)`)
+  );
+}
+function openNativePopover(element, trigger, viewport) {
+  if (typeof element?.showPopover !== "function" || typeof element?.hidePopover !== "function") throw new Error("\u5F53\u524D WebView \u4E0D\u652F\u6301\u539F\u751F Popover\uFF1B\u8BF7\u66F4\u65B0 CC GUI\u3002");
+  const position = () => {
+    const box = trigger.getBoundingClientRect();
+    element.style.left = `${Math.max(8, Math.min(box.left, viewport.innerWidth - element.offsetWidth - 8))}px`;
+    element.style.top = `${Math.max(8, box.top - element.offsetHeight - 10)}px`;
+  };
+  element.showPopover();
+  position();
+  viewport.addEventListener("resize", position);
+  viewport.addEventListener("scroll", position, true);
+  return () => {
+    viewport.removeEventListener("resize", position);
+    viewport.removeEventListener("scroll", position, true);
+    element.hidePopover();
+  };
+}
+function createCapsule(ctx, runtime) {
+  const r = ctx.react;
+  return function Capsule() {
+    const [state, setState] = r.useState({ phase: "idle" });
+    const [open, setOpen] = r.useState(false);
+    const [error, setError] = r.useState("");
+    const [busy, setBusy] = r.useState(false);
+    const controller = r.useRef(null);
+    const mounted = r.useRef(false);
+    const trigger = r.useRef(null);
+    const popover = r.useRef(null);
+    r.useEffect(() => {
+      const element = popover.current;
+      if (!open) {
+        if (typeof element?.hidePopover === "function") element.hidePopover();
+        return;
+      }
+      try {
+        return openNativePopover(element, trigger.current, window);
+      } catch (failure) {
+        setError(failure.message);
+        setOpen(false);
+      }
+    }, [open]);
+    r.useEffect(() => {
+      let alive = true, path2 = null, timer, unsubscribe;
+      mounted.current = true;
+      const refresh = async () => {
+        try {
+          const metadata = await ctx.workspace.getMetadata();
+          if (!alive) return;
+          if (!metadata?.path) throw new Error("\u5F53\u524D\u5DE5\u4F5C\u533A\u8DEF\u5F84\u4E0D\u53EF\u7528\u3002");
+          if (metadata.path !== path2) {
+            unsubscribe?.();
+            controller.current?.dispose();
+            path2 = metadata.path;
+            const lease = runtime.acquireController({ workspacePath: path2 });
+            controller.current = lease;
+            unsubscribe = lease.engine.subscribe((next) => {
+              if (alive) setState(next);
+            });
+            await lease.ready();
+            if (alive) setError("");
+          }
+        } catch (failure) {
+          if (alive) setError(failure.message);
+        } finally {
+          if (alive) timer = setTimeout(refresh, 1500);
+        }
+      };
+      void refresh();
+      return () => {
+        alive = false;
+        mounted.current = false;
+        clearTimeout(timer);
+        unsubscribe?.();
+        controller.current?.dispose();
+        controller.current = null;
+      };
+    }, []);
+    const act = async (callback) => {
+      setBusy(true);
+      setError("");
+      try {
+        await callback();
+      } catch (failure) {
+        if (mounted.current) setError(failure.message);
+      } finally {
+        if (mounted.current) setBusy(false);
+      }
+    };
+    const ratio = Math.max(0, ...Object.values(state.contextMetrics ?? {}).filter((item) => item && typeof item === "object").map((item) => item.ratio ?? 0));
+    return h3(
+      r,
+      "div",
+      { className: "oc-capsule-anchor", onKeyDown: (e) => {
+        if (e.key === "Escape") setOpen(false);
+      } },
+      h3(r, "button", { className: "oc-capsule", ref: trigger, type: "button", "aria-label": "OC \u7F16\u6392\u72B6\u6001", "aria-expanded": open, onClick: () => setOpen((prior) => !prior) }, `OC${state.configurationError || error ? " \u26A0" : ""} \xB7 ${state.uiPhase ?? state.phase} \xB7 ${(ratio * 100).toFixed(0)}%`),
+      compactView(r, state, { settings: () => ctx.ui.openSettings("oc-orchestrator"), compress: () => act(() => {
+        if (!controller.current) throw new Error("\u5DE5\u4F5C\u533A\u63A7\u5236\u5668\u5C1A\u672A\u5C31\u7EEA\u3002");
+        return controller.current.compress();
+      }), mode: (mode) => act(() => controller.current.setPlanApprovalMode(mode)) }, busy, { ref: popover, popover: "auto", onToggle: (e) => {
+        if (e.newState === "closed") setOpen(false);
+      } }),
+      error ? h3(r, "span", { className: "oc-error", role: "alert" }, error) : null
+    );
+  };
 }
 
 // src/plugin/shared-settings.js
@@ -789,6 +841,110 @@ function createSharedSettings(ctx) {
     return value;
   }
   return { read: () => invoke("read"), write: (config) => invoke("write", config) };
+}
+
+// src/plugin/host-agent.js
+function validateAgentCatalog(entries) {
+  if (!Array.isArray(entries) || entries.some((e) => !e || typeof e.engine !== "string" || typeof e.available !== "boolean" || typeof e.readOnly !== "boolean" || !Array.isArray(e.providers) || e.providers.some((p) => typeof p.id !== "string" || typeof p.label !== "string") || !Array.isArray(e.models) || e.models.some((m) => typeof m.id !== "string" || typeof m.label !== "string"))) {
+    throw new Error("\u5BBF\u4E3B agent.catalog \u8FD4\u56DE\u7ED3\u6784\u4E0D\u7B26\u5408\u672C\u673A SDK \u5951\u7EA6\uFF0COC \u4E0D\u4F1A\u751F\u6210\u66FF\u4EE3\u6E20\u9053\u3002");
+  }
+  return entries;
+}
+async function completeHostAgent(ctx, config, completion, { signal } = {}) {
+  if (typeof ctx.agent?.catalog !== "function" || typeof ctx.agent?.start !== "function" || typeof ctx.agent?.interrupt !== "function") {
+    throw new Error("\u5F53\u524D CC GUI \u7F3A\u5C11 ctx.agent \u80FD\u529B\uFF0COC \u7981\u6B62\u964D\u7EA7\u3002");
+  }
+  if (Object.keys(config.reasoning ?? {}).length) throw new Error("\u5BBF\u4E3B agent.start \u4E0D\u652F\u6301\u601D\u8003\u5F3A\u5EA6\u53C2\u6570\uFF0C\u4EC5\u5141\u8BB8\u9ED8\u8BA4\u503C\u3002");
+  const entries = validateAgentCatalog(await ctx.agent.catalog(config.workspacePath));
+  const channel = entries.find((e) => e.engine === config.agent_engine);
+  if (!channel?.available) throw new Error("\u9009\u5B9A\u7684\u5BBF\u4E3B CLI \u6E20\u9053\u5F53\u524D\u4E0D\u53EF\u7528\u3002");
+  if (!channel.readOnly) throw new Error("\u8BE5\u5BBF\u4E3B CLI \u4E0D\u652F\u6301 readOnly\uFF1B\u65E0\u6CD5\u4FDD\u8BC1 Planner \u53EA\u8BFB\u53CA OC \u5DE5\u5177\u5BA1\u6279\uFF0C\u7981\u6B62\u542F\u52A8\u3002");
+  if (!channel.providers.some((p) => p.id === config.provider_id)) throw new Error("\u9009\u5B9A\u7684\u5BBF\u4E3B\u6E20\u9053\u5DF2\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002");
+  if (!channel.models.some((m) => m.id === config.model && (!m.provider || m.provider === config.provider_id))) throw new Error("\u9009\u5B9A\u6A21\u578B\u4E0D\u5C5E\u4E8E\u5F53\u524D\u5BBF\u4E3B\u6E20\u9053\u3002");
+  signal?.throwIfAborted();
+  const requestId = globalThis.crypto.randomUUID().replaceAll("-", "");
+  const runId = `pa-${ctx.pluginId}-${requestId}`;
+  const prompt = [
+    completion.system,
+    "You are an OC model worker, physically read-only. Never execute project code or mutate the workspace through native tools. All OC tools, including writes, tests and plan progress, MUST be requested as JSON for OC to approve and execute.",
+    'Return exactly one JSON object: {"text":"your response (including any phase-specific JSON as a string)","toolCalls":[{"id":"unique-id","name":"listed OC tool","input":{}}]}. For tool calls use only the supplied schemas. Do not use Markdown fences.',
+    `OC tool schemas: ${JSON.stringify(completion.tools)}`,
+    `OC conversation: ${JSON.stringify(completion.messages)}`
+  ].join("\n");
+  return new Promise((resolve, reject) => {
+    let text = "", settled = false, timer;
+    const usage = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
+    let sawUsage = false;
+    function finish(error, result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      signal?.removeEventListener("abort", abort);
+      if (error) {
+        if (sawUsage) error.usage = usage;
+        reject(error);
+      } else resolve(result);
+    }
+    async function stop(error) {
+      try {
+        await ctx.agent.interrupt(runId);
+      } catch (failure) {
+        finish(new Error(`${error.message}\uFF1B\u4E2D\u65AD\u5931\u8D25\uFF1A${failure.message}`));
+        return;
+      }
+      finish(error);
+    }
+    const abort = () => {
+      void stop(signal.reason instanceof Error ? signal.reason : new Error("\u5BBF\u4E3B Agent \u5DF2\u53D6\u6D88\u3002"));
+    };
+    const unsubscribe = ctx.events.on(`agent://${ctx.pluginId}`, (event) => {
+      if (event?.runId !== runId || settled) return;
+      try {
+        if (event.kind === "delta") {
+          if (typeof event.data !== "string") throw new Error("\u5BBF\u4E3B delta \u4E0D\u662F SDK \u5B9A\u4E49\u7684\u5B57\u7B26\u4E32\u3002");
+          text += event.data;
+        } else if (event.kind === "usage") {
+          const data = event.data;
+          const input = data?.input_tokens ?? data?.input;
+          const output = data?.output_tokens ?? data?.output;
+          const cached = data?.cached_input_tokens ?? data?.cacheRead ?? 0;
+          const written = data?.cache_write_input_tokens ?? data?.cacheWrite ?? 0;
+          if (![input, output, cached, written].every((n) => Number.isSafeInteger(n) && n >= 0)) throw new Error("\u5BBF\u4E3B usage \u7F3A\u5C11\u771F\u5B9E\u8F93\u5165/\u8F93\u51FA Token \u8BA1\u6570\u3002");
+          const totalInput = data.cached_input_tokens !== void 0 ? input : input + cached + written;
+          usage.input_tokens += totalInput;
+          usage.output_tokens += output;
+          usage.total_tokens += totalInput + output;
+          if (data.cached_input_tokens !== void 0 || data.cacheRead !== void 0) usage.cached_input_tokens = (usage.cached_input_tokens ?? 0) + cached;
+          if (Object.values(usage).some((v) => !Number.isSafeInteger(v) || v < 0)) throw new Error("\u5BBF\u4E3B usage \u8BA1\u6570\u65E0\u6548\u3002");
+          sawUsage = true;
+        } else if (event.kind === "error") throw new Error(`\u5BBF\u4E3B Agent \u5931\u8D25\uFF1A${typeof event.data === "string" ? event.data : JSON.stringify(event.data)}`);
+        else if (event.kind === "done") {
+          if (!sawUsage) throw new Error("\u5BBF\u4E3B Agent \u672A\u63D0\u4F9B\u7528\u91CF\u7EDF\u8BA1\uFF0C\u65E0\u6CD5\u786E\u8BA4\u8C03\u7528\u7ED3\u679C\u3002");
+          const result = JSON.parse(text);
+          if (typeof result.text !== "string" || !Array.isArray(result.toolCalls) || result.toolCalls.some((c) => !c || typeof c.id !== "string" || !completion.tools.some((t) => t.name === c.name) || !c.input || typeof c.input !== "object" || Array.isArray(c.input))) throw new Error("\u5BBF\u4E3B Agent \u672A\u8FD4\u56DE\u7B26\u5408 OC \u5951\u7EA6\u7684 JSON \u54CD\u5E94\u3002");
+          finish(null, { ...result, usage });
+        }
+      } catch (error) {
+        finish(error);
+      }
+    });
+    signal?.addEventListener("abort", abort, { once: true });
+    timer = setTimeout(() => {
+      void stop(new Error("\u5BBF\u4E3B Agent \u8BF7\u6C42\u8D85\u65F6\u3002"));
+    }, 3e5);
+    ctx.agent.start({
+      engine: config.agent_engine,
+      prompt,
+      workspacePath: config.workspacePath,
+      model: config.model,
+      providerId: config.provider_id,
+      readOnly: true,
+      requestId
+    }).then((result) => {
+      if (result.runId !== runId) finish(new Error("\u5BBF\u4E3B Agent runId \u4E0E\u8BF7\u6C42\u4E0D\u5339\u914D\u3002"));
+    }, (error) => finish(error));
+  });
 }
 
 // src/artifacts/index.js
@@ -919,6 +1075,74 @@ function describeDiff(text) {
   const excerpts = text.split(/\r?\n/).filter((line) => /^[-+]/.test(line) && !/^(?:---|\+\+\+)/.test(line)).slice(0, 8).map((line) => line.slice(0, 200));
   return { files, summary, digest: [summary, ...excerpts].join("\n") };
 }
+function estimateTokens(textOrCharacters) {
+  const characters = typeof textOrCharacters === "number" ? textOrCharacters : String(textOrCharacters ?? "").length;
+  if (!Number.isSafeInteger(characters) || characters < 0) throw new TypeError("Context length must be a non-negative safe integer.");
+  return Math.ceil(characters / 4);
+}
+function createCompactionCheckpoint(scope, beforeCharacters, afterCharacters, compactionCount, archive = {}) {
+  if (!scope || !Number.isSafeInteger(beforeCharacters) || beforeCharacters < 0 || !Number.isSafeInteger(afterCharacters) || afterCharacters < 0 || !Number.isInteger(compactionCount) || compactionCount < 1) {
+    throw new TypeError("Compaction checkpoint requires a scope, valid lengths, and a positive count.");
+  }
+  const beforeTokens = estimateTokens(beforeCharacters);
+  const afterTokens = estimateTokens(afterCharacters);
+  return {
+    scope,
+    beforeTokens,
+    afterTokens,
+    savedTokens: Math.max(0, beforeTokens - afterTokens),
+    compactedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    compactionCount,
+    ...archive
+  };
+}
+function compactInteractionHistory(messages, originalRequest, recentRounds = 4, excerptLimit = 240) {
+  if (!Array.isArray(messages) || !Number.isInteger(recentRounds) || recentRounds < 1) {
+    throw new TypeError("Interaction history must be an array and recentRounds must be a positive integer.");
+  }
+  const originalIndex = messages.findIndex((message) => typeof message === "string" ? message === originalRequest : message?.role === "user" && message.content === originalRequest);
+  const original = originalIndex >= 0 ? [messages[originalIndex]] : [];
+  const keptStart = Math.max(0, messages.length - recentRounds * 2);
+  const recent = messages.slice(keptStart);
+  const keptIndexes = /* @__PURE__ */ new Set([...originalIndex >= 0 ? [originalIndex] : [], ...recent.map((_, index) => keptStart + index)]);
+  const archived = messages.filter((_, index) => !keptIndexes.has(index));
+  const condensed = originalIndex >= keptStart ? recent : [...original, ...recent];
+  const archive = archived.length ? {
+    archivedInteractions: archived.length,
+    archiveSummary: archived.slice(-Math.min(archived.length, 8)).map((message) => ({
+      role: String(message?.role ?? (typeof message === "string" ? "user" : "unknown")),
+      excerpt: String(typeof message === "string" ? message : message?.content ?? "").replace(/\s+/g, " ").slice(0, excerptLimit)
+    }))
+  } : { archivedInteractions: 0, archiveSummary: [] };
+  return { messages: condensed, archive };
+}
+function foldToolTranscript(messages, recentRounds = 4) {
+  if (!Array.isArray(messages) || !messages.length || !Number.isInteger(recentRounds) || recentRounds < 1) {
+    throw new TypeError("Transcript folding requires messages and a positive recentRounds value.");
+  }
+  const groups = [];
+  let index = 1;
+  while (index < messages.length) {
+    const start = index;
+    if (messages[index]?.role === "assistant") {
+      index += 1;
+      while (index < messages.length && messages[index]?.role === "tool") index += 1;
+    } else {
+      index += 1;
+    }
+    groups.push(messages.slice(start, index));
+  }
+  const archived = groups.slice(0, Math.max(0, groups.length - recentRounds));
+  const recent = groups.slice(-recentRounds);
+  const folded = archived.flat();
+  const archive = {
+    archivedRounds: archived.length,
+    archivedMessages: folded.length,
+    archivedToolOutputs: folded.filter((message) => message?.role === "tool").length,
+    archivedToolNames: [...new Set(folded.filter((message) => message?.role === "tool").map((message) => String(message.name ?? "tool")))].slice(0, 12)
+  };
+  return { messages: [messages[0], ...recent.flat()], archive };
+}
 
 // src/core/orchestrator-engine.js
 var PLANNER_TOOLS = /* @__PURE__ */ new Set(["read_file", "grep", "list_dir"]);
@@ -933,7 +1157,8 @@ var DEFAULT_REVIEW_INTERVAL = 6;
 var MAX_ACTIVITY = 16;
 var MAX_TOOL_OUTPUT = 5e3;
 var MAX_DIFF = 2e5;
-var MAX_CONTEXT = 4e4;
+var DEFAULT_CONTEXT_WINDOW_TOKENS = 128e3;
+var MAX_CONTEXT_CHECKPOINTS = 12;
 var OrchestratorError = class extends Error {
   constructor(code, message, details) {
     super(message);
@@ -1225,7 +1450,11 @@ var OrchestratorEngine = class {
     reviewInterval = DEFAULT_REVIEW_INTERVAL,
     planApprovalMode = "auto",
     maxEscalations = 3,
-    maxToolsPerStep = 40
+    maxToolsPerStep = 40,
+    autoCompactEnabled = true,
+    autoCompactThreshold = 0.75,
+    contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
+    recentInteractionRounds = 4
   } = {}) {
     if (!planner || typeof planner.complete !== "function") throw new TypeError("planner.complete must be a function.");
     if (!executor || typeof executor.complete !== "function") throw new TypeError("executor.complete must be a function.");
@@ -1237,6 +1466,12 @@ var OrchestratorEngine = class {
     if (!["auto", "review"].includes(planApprovalMode)) throw new TypeError("planApprovalMode must be auto or review.");
     if (!Number.isInteger(maxEscalations) || maxEscalations < 0) throw new TypeError("maxEscalations must be a non-negative integer.");
     if (!Number.isInteger(maxToolsPerStep) || maxToolsPerStep < 1) throw new TypeError("maxToolsPerStep must be a positive integer.");
+    if (typeof autoCompactEnabled !== "boolean") throw new TypeError("autoCompactEnabled must be a boolean.");
+    if (typeof autoCompactThreshold !== "number" || !Number.isFinite(autoCompactThreshold) || autoCompactThreshold < 0.4 || autoCompactThreshold > 0.95) {
+      throw new TypeError("autoCompactThreshold must be between 0.4 and 0.95.");
+    }
+    if (!Number.isSafeInteger(contextWindowTokens) || contextWindowTokens < 1) throw new TypeError("contextWindowTokens must be a positive safe integer.");
+    if (!Number.isInteger(recentInteractionRounds) || recentInteractionRounds < 1) throw new TypeError("recentInteractionRounds must be a positive integer.");
     this.planner = planner;
     this.executor = executor;
     this.toolbox = toolbox;
@@ -1245,6 +1480,10 @@ var OrchestratorEngine = class {
     this.planApprovalMode = planApprovalMode;
     this.maxEscalations = maxEscalations;
     this.maxToolsPerStep = maxToolsPerStep;
+    this.autoCompactEnabled = autoCompactEnabled;
+    this.autoCompactThreshold = autoCompactThreshold;
+    this.contextWindowTokens = contextWindowTokens;
+    this.recentInteractionRounds = recentInteractionRounds;
     this.listeners = /* @__PURE__ */ new Set();
     this.generation = 0;
     this._approvalSequence = 0;
@@ -1256,7 +1495,10 @@ var OrchestratorEngine = class {
     this.stage = 0;
     this.toolTail = Promise.resolve();
     this.contextFrames = { planner: null, executor: null };
+    this.contextCompactionCounts = { shared: 0, planner: 0, executor: 0 };
+    this.contextCompactionCheckpoints = [];
     this.contextPruneCount = 0;
+    this.manualCompactionPending = false;
     this.state = {
       phase: "idle",
       uiPhase: null,
@@ -1264,6 +1506,7 @@ var OrchestratorEngine = class {
       activeModel: null,
       activeRole: null,
       request: null,
+      originalRequest: null,
       artifact: null,
       pendingApproval: null,
       pendingPlanApproval: null,
@@ -1284,10 +1527,13 @@ var OrchestratorEngine = class {
       workspaceRevision: 0,
       workspaceRefresh: null,
       failureHistory: [],
+      unresolvedErrors: [],
       executionSummary: null,
       recentActivity: [],
       diagnostics: [],
-      sessionContext: []
+      sessionContext: [],
+      historyArchive: null,
+      compactionCheckpoints: []
     };
     if (typeof onState === "function") this.listeners.add(onState);
   }
@@ -1309,12 +1555,15 @@ var OrchestratorEngine = class {
     if (!interrupted) {
       this.contextFrames = { planner: null, executor: null };
       this.contextPruneCount = 0;
+      this.contextCompactionCounts = { shared: 0, planner: 0, executor: 0 };
+      this.contextCompactionCheckpoints = [];
     }
     this._invalidateActiveRun();
     const generation = this.generation;
     this.activeController = new AbortController();
     const runtime = {
       request: interrupted ? prior.request : text.trim(),
+      originalRequest: interrupted ? prior.originalRequest ?? prior.request : text.trim(),
       interruption: interrupted ? text.trim() : null,
       sessionContext: [...prior.sessionContext ?? []],
       auditAnswer: null,
@@ -1336,8 +1585,10 @@ var OrchestratorEngine = class {
       activeModel: this._modelName(this.planner),
       activeRole: "planner",
       request: runtime.request,
+      originalRequest: runtime.originalRequest,
       userMessages: interrupted ? [...prior.userMessages, text.trim()] : [text.trim()],
-      sessionContext: [...prior.sessionContext ?? [], { role: "user", content: text.trim() }].slice(-20),
+      sessionContext: [...prior.sessionContext ?? [], { role: "user", content: text.trim() }],
+      historyArchive: prior.historyArchive ?? null,
       artifact: interrupted ? prior.artifact : null,
       pendingApproval: null,
       pendingPlanApproval: null,
@@ -1348,6 +1599,7 @@ var OrchestratorEngine = class {
       diffSummary: interrupted ? prior.diffSummary : "No git diff captured.",
       checks: interrupted ? prior.checks : [],
       failureHistory: interrupted ? prior.failureHistory ?? [] : [],
+      unresolvedErrors: interrupted ? prior.unresolvedErrors ?? [] : [],
       latestError: interrupted ? prior.latestError : null,
       handoff,
       diffCaptured: interrupted ? prior.diffCaptured : false,
@@ -1359,6 +1611,7 @@ var OrchestratorEngine = class {
       workspaceRevision: prior.workspaceRevision ?? 0,
       workspaceRefresh: prior.workspaceRefresh ?? null
     };
+    this._maybeAutoCompact("shared", generation);
     this._activity(interrupted ? "Planner auditing an interruption." : "Planner started read-only planning.");
     return this._run(runtime).catch((error) => {
       if (error instanceof StaleRun || !this._isCurrent(generation)) return this.snapshot();
@@ -1396,6 +1649,18 @@ var OrchestratorEngine = class {
     pending.resolve({ approved: approved === true, feedback: String(feedback ?? "").trim() });
     return true;
   }
+  compress() {
+    this.manualCompactionPending = true;
+    const active = ["planning", "executing", "escalated"].includes(this.state.phase);
+    if (!active) {
+      this._maybeAutoCompact(null, this.generation, true);
+      this.manualCompactionPending = false;
+      return this.snapshot();
+    }
+    this._activity("Manual context compaction queued for the next complete model/tool boundary.");
+    this._emit();
+    return this.snapshot();
+  }
   cancel() {
     this._invalidateActiveRun();
     this.state = {
@@ -1432,9 +1697,10 @@ var OrchestratorEngine = class {
             activeModel: null,
             activeRole: null,
             artifact: { ...this.state.artifact, status: "paused" },
-            sessionContext: [...this.state.sessionContext, { role: "assistant", content: safeSummary(decision.answer, 2e3) }].slice(-20)
+            sessionContext: [...this.state.sessionContext, { role: "assistant", content: decision.answer }]
           };
           this._activity("Planner answered the interruption. Unfinished development remains frozen until a new audited request.");
+          this._compactShared();
           this._emit();
           return this.snapshot();
         } else if (mode === "escalation" || mode === "checkpoint") {
@@ -1544,9 +1810,10 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
     const definitions2 = this._planningDefinitions();
     const system = this._plannerPrompt(mode);
     const messages = [{ role: "user", content: this._plannerInput(runtime, mode, incident) }];
-    this._trackContext("planner", system, messages, definitions2);
+    this._trackContext("planner", system, messages, definitions2, true, () => this._plannerInput(runtime, mode, incident));
     let toolRound = 0;
     while (this._isCurrent(runtime.generation)) {
+      this._prepareContext(this.state.activeRole, runtime.generation);
       this._claimRound(runtime);
       let result;
       try {
@@ -1605,10 +1872,11 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
     const definitions2 = this._executorDefinitions();
     const system = this._executorPrompt();
     const messages = [{ role: "user", content: this._executorInput(runtime) }];
-    this._trackContext("executor", system, messages, definitions2);
+    this._trackContext("executor", system, messages, definitions2, true, () => this._executorInput(runtime));
     let stageCalls = 0;
     let stageRounds = 0;
     while (this._isCurrent(runtime.generation)) {
+      this._prepareContext(this.state.activeRole, runtime.generation);
       this._claimRound(runtime);
       let result;
       try {
@@ -1681,7 +1949,7 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
         const failed = !denied && !toolResultSucceeded(toolResult);
         if (!denied) {
           if (!failed && !/(?:update_plan|report_progress|update_step|mark_step|plan_progress)/i.test(call.name)) this._applyProgress(call.name, call.input, runtime.generation);
-          this._recordToolOutput(call.name, toolResult, runtime.generation);
+          this._recordToolOutput(call.name, toolResult, runtime.generation, call.input);
         }
         this._assertCurrent(runtime.generation);
         if (!denied && !failed && /(?:update_plan|report_progress|update_step|mark_step|plan_progress)/i.test(call.name)) this._applyProgress(call.name, call.input, runtime.generation);
@@ -1749,10 +2017,9 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
         return this._reviewExecutor(runtime, definitions2, text, result.executionReport, batchDenied);
       }
       stageRounds += 1;
-      if (stageCalls >= this.reviewInterval || stageRounds >= this.reviewInterval || JSON.stringify(messages).length > MAX_CONTEXT) {
+      if (stageCalls >= this.reviewInterval || stageRounds >= this.reviewInterval) {
         this.state = { ...this.state, handoff: buildHandoff(this.state, "context_compaction") };
-        this.contextPruneCount += 1;
-        this._trackContext("executor", system, [{ role: "user", content: this._executorInput(runtime) }], definitions2, false);
+        this._compactLocal("executor");
         this._activity("Executor batch finished; logs compacted for periodic Planner review.");
         this._emit();
         return { type: "checkpoint" };
@@ -1876,13 +2143,22 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
     const parts = [`User request: ${runtime.request}`];
     const history = runtime.sessionContext.filter((message) => message.role !== "user" || message.content !== runtime.request);
     if (history.length) parts.push(`Recent session context:
-${JSON.stringify(history.slice(-20))}`);
+${JSON.stringify(history)}`);
+    if (this.state.historyArchive) parts.push(`Archived interactions:
+${JSON.stringify(this.state.historyArchive)}`);
     if (runtime.interruption) parts.push(`New user message during execution: ${runtime.interruption}`);
     const subsequent = this.state.userMessages.slice(1).filter((message) => message !== runtime.interruption);
     if (subsequent.length) parts.push(`Subsequent user messages:
 ${subsequent.map((message, index) => `${index + 1}. ${message}`).join("\n")}`);
     if (this.state.artifact) parts.push(`Current Implementation Plan Artifact:
 ${JSON.stringify(this._planContext())}`);
+    parts.push(`Current verification and error invariants:
+${JSON.stringify({
+      checks: this.state.checks,
+      diffDigest: this.state.diffDigest,
+      failures: this._unresolvedFailures(),
+      latestError: this.state.latestError
+    })}`);
     if (incident) parts.push(`Escalation/audit incident:
 ${JSON.stringify({ reason: incident.reason, summary: incident.summary, stepId: incident.stepId })}`);
     if (incident || mode === "review") parts.push(`Execution review data:
@@ -1905,7 +2181,9 @@ ${this._compactHandoff(incident?.reason ?? "Review")}`);
     return [
       `User request: ${runtime.request}`,
       runtime.sessionContext.length ? `Compact user/answer session context:
-${JSON.stringify(runtime.sessionContext.slice(-20))}` : "",
+${JSON.stringify(runtime.sessionContext)}` : "",
+      this.state.historyArchive ? `Archived interactions:
+${JSON.stringify(this.state.historyArchive)}` : "",
       runtime.auditAnswer ? `Planner answer to interruption: ${runtime.auditAnswer}` : "",
       this.state.userMessages.length > 1 ? `Audited user messages:
 ${this.state.userMessages.slice(1).join("\n")}` : "",
@@ -1915,6 +2193,8 @@ ${JSON.stringify(this._planContext())}` : "No validated plan is available.",
 ${JSON.stringify(this._checkSnapshot(runtime))}`,
       `Current diff summary: ${this.state.diffSummary}`,
       `Latest actionable error: ${this.state.latestError ?? "none"}`,
+      `Unresolved failure evidence:
+${JSON.stringify(this._unresolvedFailures())}`,
       compact ? `Compact handoff:
 ${compact}` : this.state.handoff ? `Compact handoff:
 ${this._compactHandoff("Executor resume")}` : ""
@@ -2051,7 +2331,7 @@ ${this._compactHandoff("Executor resume")}` : ""
             tool: call.name,
             generation: runtime.generation,
             message
-          }].slice(-20), latestError: message };
+          }], latestError: message };
           this._emit();
         }
         context.close();
@@ -2171,7 +2451,7 @@ ${this._compactHandoff("Executor resume")}` : ""
     this._activity(`Plan step ${stepId}: ${status}${note ? ` (${safeSummary(note, 160)})` : ""}.`);
     this._emit();
   }
-  _recordToolOutput(name, result, generation) {
+  _recordToolOutput(name, result, generation, input = {}) {
     this._assertCurrent(generation);
     const lowName = name.toLowerCase();
     if (name === "git_diff" && toolResultSucceeded(result)) {
@@ -2203,6 +2483,9 @@ ${this._compactHandoff("Executor resume")}` : ""
       this._activity(`Captured git diff: ${this.state.diffSummary}.`);
     }
     const detail = safeSummary(result, 1e3);
+    const identity = JSON.stringify({ name, input });
+    const unresolved = (this.state.unresolvedErrors ?? []).filter((entry) => entry.identity !== identity);
+    this.state = { ...this.state, unresolvedErrors: toolResultSucceeded(result) ? unresolved : [...unresolved, { identity, name, summary: detail }].slice(-2) };
     if (/(?:error|fail|blocked)/i.test(detail) || !toolResultSucceeded(result)) {
       this.state = { ...this.state, latestError: detail };
     }
@@ -2237,7 +2520,7 @@ ${this._compactHandoff("Executor resume")}` : ""
         consecutiveFailures: check.consecutiveFailures,
         latest: safeSummary(check.latest ?? "", check.status === "passed" ? 300 : 1200)
       })),
-      failures: (this.state.failureHistory ?? []).slice(-2),
+      failures: this._unresolvedFailures(),
       changedFiles: this.state.changedFiles ?? [],
       diffDigest: this.state.diffDigest ?? this.state.diffSummary,
       diffPreview: safeSummary(diff, previewLimit),
@@ -2274,9 +2557,10 @@ ${this._compactHandoff("Executor resume")}` : ""
     this.state = {
       ...this.state,
       artifact: artifact ? { ...artifact, status: "completed", verification_results: clone(this.state.checks), diff_summary: this.state.diffSummary } : null,
-      sessionContext: [...this.state.sessionContext, { role: "assistant", content: safeSummary(answer, 2e3) }].slice(-20),
+      sessionContext: [...this.state.sessionContext, { role: "assistant", content: String(answer) }],
       handoff: artifact ? buildHandoff(this.state, "complete") : null
     };
+    this._compactShared();
     this._setPhase("complete", generation, {
       activeRole: null,
       activeModel: null,
@@ -2340,8 +2624,8 @@ ${this._compactHandoff("Executor resume")}` : ""
   }
   // Track the exact canonical request passed to the adapter, never expose its text.
   // Provider-specific wire framing and native CLI internal turns are not visible here.
-  _trackContext(role, system, messages, tools, emit = true) {
-    this.contextFrames[role] = { system, messages, tools, actualTokens: null, actualRequest: null };
+  _trackContext(role, system, messages, tools, emit = true, input = null) {
+    this.contextFrames[role] = { system, messages, tools, input, actualTokens: null, actualRequest: null };
     if (emit) this._emit();
   }
   _recordContextUsage(role, result) {
@@ -2353,36 +2637,150 @@ ${this._compactHandoff("Executor resume")}` : ""
     }
     this._emit();
   }
+  _sharedLength() {
+    return JSON.stringify({
+      artifact: this.state.artifact,
+      handoff: this.state.handoff,
+      userMessages: this.state.userMessages,
+      sessionContext: this.state.sessionContext,
+      historyArchive: this.state.historyArchive
+    }).length;
+  }
+  _unresolvedFailures() {
+    const failures = (this.state.failureHistory ?? []).filter((failure) => !(this.state.checks ?? []).some((check) => check.status === "passed" && check.stepId === failure.stepId && check.cwd === failure.cwd && check.command === failure.command));
+    const entries = [...failures, ...this.state.unresolvedErrors ?? []];
+    const summaries = /* @__PURE__ */ new Set();
+    return entries.reverse().filter((entry) => {
+      if (summaries.has(entry.summary)) return false;
+      summaries.add(entry.summary);
+      return true;
+    }).slice(0, 2).reverse();
+  }
+  _checkpoint(scope, before, after, archive) {
+    if (after >= before) return false;
+    const count = ++this.contextCompactionCounts[scope];
+    if (scope === "executor") this.contextPruneCount = count;
+    const checkpoint = createCompactionCheckpoint(scope, before, after, count, archive);
+    this.contextCompactionCheckpoints = [...this.contextCompactionCheckpoints, checkpoint].slice(-MAX_CONTEXT_CHECKPOINTS);
+    this.state = { ...this.state, compactionCheckpoints: clone(this.contextCompactionCheckpoints) };
+    this._activity(`${scope} context compacted: ${checkpoint.beforeTokens} \u2192 ${checkpoint.afterTokens} estimated Token.`);
+    return true;
+  }
+  _compactShared(force = false) {
+    const before = this._sharedLength();
+    if (!force && (!this.autoCompactEnabled || estimateTokens(before) < this.contextWindowTokens * this.autoCompactThreshold)) return false;
+    const history = compactInteractionHistory(this.state.sessionContext, this.state.originalRequest, this.recentInteractionRounds);
+    const users = compactInteractionHistory(this.state.userMessages, this.state.originalRequest, this.recentInteractionRounds);
+    const prior = this.state;
+    const archive = {
+      archivedInteractions: (prior.historyArchive?.archivedInteractions ?? 0) + history.archive.archivedInteractions,
+      archiveSummary: [...prior.historyArchive?.archiveSummary ?? [], ...history.archive.archiveSummary].slice(-8)
+    };
+    this.state = {
+      ...prior,
+      sessionContext: history.messages,
+      userMessages: users.messages,
+      historyArchive: archive,
+      handoff: prior.handoff ? JSON.parse(this._compactHandoff("auto_compaction")) : null
+    };
+    const after = this._sharedLength();
+    if (after >= before) {
+      this.state = prior;
+      return false;
+    }
+    if (this.runtime) {
+      this.runtime.sessionContext = compactInteractionHistory(
+        this.runtime.sessionContext,
+        this.runtime.originalRequest,
+        this.recentInteractionRounds
+      ).messages;
+    }
+    return this._checkpoint("shared", before, after, archive);
+  }
+  _compactLocal(role, force = false) {
+    const frame = this.contextFrames[role];
+    if (!frame) return false;
+    const length = () => JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools }).length;
+    const before = length();
+    if (!force && (!this.autoCompactEnabled || Math.max(estimateTokens(before), frame.actualTokens ?? 0) < this.contextWindowTokens * this.autoCompactThreshold)) return false;
+    const prior = [...frame.messages];
+    const folded = foldToolTranscript(prior, this.recentInteractionRounds);
+    const content = frame.input ? frame.input() : prior[0].content;
+    const archive = {
+      ...folded.archive,
+      archivedRounds: (frame.archive?.archivedRounds ?? 0) + folded.archive.archivedRounds,
+      archivedMessages: (frame.archive?.archivedMessages ?? 0) + folded.archive.archivedMessages,
+      archiveSummary: [...frame.archive?.archiveSummary ?? [], ...prior.slice(1, Math.max(1, prior.length - folded.messages.length + 1)).slice(-8).map((message) => ({
+        role: message.role,
+        name: message.name,
+        excerpt: safeSummary(message.content, 240)
+      }))].slice(-8)
+    };
+    const checkpointText = archive.archivedMessages ? `
+
+Compaction archive:
+${JSON.stringify(archive)}` : "";
+    frame.messages.splice(0, frame.messages.length, { ...prior[0], content: content + checkpointText }, ...folded.messages.slice(1));
+    const after = length();
+    if (after >= before) {
+      frame.messages.splice(0, frame.messages.length, ...prior);
+      return false;
+    }
+    frame.archive = archive;
+    frame.actualTokens = null;
+    frame.actualRequest = null;
+    return this._checkpoint(role, before, after, archive);
+  }
+  _maybeAutoCompact(role, generation, force = false) {
+    this._assertCurrent(generation);
+    this._compactShared(force);
+    for (const scope of role && role !== "shared" ? [role] : ["planner", "executor"]) this._compactLocal(scope, force);
+  }
+  _prepareContext(role, generation) {
+    const force = this.manualCompactionPending;
+    this._maybeAutoCompact(role, generation, force);
+    if (force) {
+      this._compactLocal(role === "planner" ? "executor" : "planner", true);
+      this.manualCompactionPending = false;
+    }
+    this._emit();
+    this._assertCurrent(generation);
+  }
   _refreshContextMetrics() {
+    const limitCharacters = this.contextWindowTokens * 4;
     const measure = (characters, extra = {}) => ({
       characters,
       estimatedTokens: Math.ceil(characters / 4),
       actualTokens: null,
       actualTokenScope: null,
-      limitCharacters: MAX_CONTEXT,
-      ratio: characters / MAX_CONTEXT,
+      limitCharacters,
+      limitTokens: this.contextWindowTokens,
+      ratio: characters / limitCharacters,
+      threshold: this.autoCompactThreshold,
+      compactionCount: 0,
       pruneCount: 0,
       ...extra
     });
     const local = (role) => {
       const frame = this.contextFrames[role];
-      if (!frame) return measure(0, role === "executor" ? {
+      if (!frame) return measure(0, { compactionCount: this.contextCompactionCounts[role], ...role === "executor" ? {
         pruneCount: this.contextPruneCount,
         windowCharacters: 0,
-        windowLimitCharacters: MAX_CONTEXT,
+        windowLimitCharacters: limitCharacters,
         windowRatio: 0
-      } : {});
+      } : {} });
       const request = JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools });
       const windowCharacters = JSON.stringify(frame.messages).length;
       const actualTokens = request === frame.actualRequest ? frame.actualTokens : null;
       return measure(request.length, {
+        compactionCount: this.contextCompactionCounts[role],
         actualTokens,
         actualTokenScope: actualTokens === null ? null : "last_provider_completion",
         ...role === "executor" ? {
           pruneCount: this.contextPruneCount,
           windowCharacters,
-          windowLimitCharacters: MAX_CONTEXT,
-          windowRatio: windowCharacters / MAX_CONTEXT
+          windowLimitCharacters: limitCharacters,
+          windowRatio: windowCharacters / limitCharacters
         } : {}
       });
     };
@@ -2390,12 +2788,16 @@ ${this._compactHandoff("Executor resume")}` : ""
       artifact: this.state.artifact,
       handoff: this.state.handoff,
       userMessages: this.state.userMessages,
-      sessionContext: this.state.sessionContext
+      sessionContext: this.state.sessionContext,
+      historyArchive: this.state.historyArchive
     });
     this.state = { ...this.state, contextMetrics: {
       estimateMethod: "ceil(characters / 4)",
-      limitKind: "monitoring_and_compaction_threshold_not_model_limit",
-      shared: measure(shared.length),
+      limitKind: "configured_context_window",
+      autoCompactEnabled: this.autoCompactEnabled,
+      compactionPending: this.manualCompactionPending,
+      checkpoints: clone(this.contextCompactionCheckpoints),
+      shared: measure(shared.length, { compactionCount: this.contextCompactionCounts.shared }),
       planner: local("planner"),
       executor: local("executor")
     } };
@@ -3991,13 +4393,17 @@ function createProvider(options = {}) {
 
 // src/plugin/config.js
 var ROLES = ["planner", "executor"];
-var ROLE_FIELDS = ["protocol", "base_url", "api_key", "model", "reasoning", "http_headers", "codex_bin", "codex_cwd"];
+var ROLE_FIELDS = ["protocol", "base_url", "api_key", "model", "reasoning", "http_headers", "codex_bin", "codex_cwd", "agent_engine", "provider_id"];
 var CONFIG_FIELDS = [
   ...ROLES.flatMap((role) => ROLE_FIELDS.map((field) => `${role}_${field}`)),
   "max_tool_rounds",
   "planApprovalMode",
   "max_escalations",
-  "max_tools_per_step"
+  "max_tools_per_step",
+  "auto_compact_enabled",
+  "auto_compact_threshold",
+  "context_window_tokens",
+  "recent_interaction_rounds"
 ];
 function defaultConfig() {
   return {
@@ -4009,6 +4415,8 @@ function defaultConfig() {
     planner_http_headers: {},
     planner_codex_bin: "codex",
     planner_codex_cwd: "",
+    planner_agent_engine: "",
+    planner_provider_id: "",
     executor_protocol: "openai",
     executor_base_url: "https://api.openai.com/v1",
     executor_api_key: "",
@@ -4017,10 +4425,16 @@ function defaultConfig() {
     executor_http_headers: {},
     executor_codex_bin: "codex",
     executor_codex_cwd: "",
+    executor_agent_engine: "",
+    executor_provider_id: "",
     max_tool_rounds: 24,
     planApprovalMode: "auto",
     max_escalations: 3,
-    max_tools_per_step: 40
+    max_tools_per_step: 40,
+    auto_compact_enabled: true,
+    auto_compact_threshold: 0.75,
+    context_window_tokens: 128e3,
+    recent_interaction_rounds: 4
   };
 }
 function object(value) {
@@ -4211,22 +4625,29 @@ function validate(config) {
   for (const role of ROLES) {
     const prefix = `${role}_`;
     const protocol = config[prefix + "protocol"];
-    if (!["openai", "openai_responses", "anthropic", "gemini", "codex_cli"].includes(protocol)) {
-      invalid(prefix + "protocol", "\u4EC5\u652F\u6301 openai / openai_responses / anthropic / gemini / codex_cli");
+    if (!["openai", "openai_responses", "anthropic", "gemini", "codex_cli", "host_agent"].includes(protocol)) {
+      invalid(prefix + "protocol", "\u4EC5\u652F\u6301 openai / openai_responses / anthropic / gemini / codex_cli / host_agent");
     }
-    if (protocol !== "codex_cli") baseURL(config[prefix + "base_url"], prefix + "base_url");
+    if (!["codex_cli", "host_agent"].includes(protocol)) baseURL(config[prefix + "base_url"], prefix + "base_url");
     for (const name of ["model", "api_key"]) {
       const value = config[prefix + name];
       if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value) || value !== "" && !value.trim()) {
         invalid(prefix + name, "\u5FC5\u987B\u662F\u5B57\u7B26\u4E32\uFF0C\u4E14\u4E0D\u5F97\u5305\u542B\u63A7\u5236\u5B57\u7B26");
       }
     }
-    reasoning(config[prefix + "reasoning"], config[prefix + "protocol"], prefix + "reasoning");
+    if (protocol === "host_agent") {
+      if (!object(config[prefix + "reasoning"]) || Object.keys(config[prefix + "reasoning"]).length) invalid(prefix + "reasoning", "\u5BBF\u4E3B agent.start \u4E0D\u652F\u6301\u601D\u8003\u5F3A\u5EA6\u53C2\u6570\uFF0C\u4EC5\u5141\u8BB8\u9ED8\u8BA4\u503C");
+      if (!config[prefix + "agent_engine"]) invalid(prefix + "agent_engine", "\u5FC5\u987B\u9009\u62E9\u5BBF\u4E3B\u6E20\u9053");
+    } else reasoning(config[prefix + "reasoning"], config[prefix + "protocol"], prefix + "reasoning");
     httpHeaders(config[prefix + "http_headers"], prefix + "http_headers");
     const bin = config[prefix + "codex_bin"];
     if (typeof bin !== "string" || !bin.trim() || /[\x00-\x1f\x7f]/.test(bin)) invalid(prefix + "codex_bin", "\u5FC5\u987B\u662F\u6709\u6548\u7684\u53EF\u6267\u884C\u6587\u4EF6\u540D\u6216\u8DEF\u5F84");
     const cwd = config[prefix + "codex_cwd"];
     if (typeof cwd !== "string" || /[\x00-\x1f\x7f]/.test(cwd)) invalid(prefix + "codex_cwd", "\u5FC5\u987B\u662F\u65E0\u63A7\u5236\u5B57\u7B26\u7684\u8DEF\u5F84\u5B57\u7B26\u4E32");
+    for (const name of ["agent_engine", "provider_id"]) {
+      const value = config[prefix + name];
+      if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value)) invalid(prefix + name, "\u5FC5\u987B\u662F\u65E0\u63A7\u5236\u5B57\u7B26\u7684\u5B57\u7B26\u4E32");
+    }
   }
   if (!Number.isInteger(config.max_tool_rounds) || config.max_tool_rounds < 4 || config.max_tool_rounds > 60) {
     invalid("max_tool_rounds", "\u5FC5\u987B\u662F 4 \u5230 60 \u7684\u6574\u6570");
@@ -4238,6 +4659,16 @@ function validate(config) {
   if (!Number.isInteger(config.max_tools_per_step) || config.max_tools_per_step < 1 || config.max_tools_per_step > 1e3) {
     invalid("max_tools_per_step", "\u5FC5\u987B\u662F 1 \u5230 1000 \u7684\u6574\u6570");
   }
+  if (typeof config.auto_compact_enabled !== "boolean") invalid("auto_compact_enabled", "\u5FC5\u987B\u662F boolean");
+  if (typeof config.auto_compact_threshold !== "number" || !Number.isFinite(config.auto_compact_threshold) || config.auto_compact_threshold < 0.4 || config.auto_compact_threshold > 0.95) {
+    invalid("auto_compact_threshold", "\u5FC5\u987B\u662F 0.4 \u5230 0.95 \u4E4B\u95F4\u7684\u6570\u5B57");
+  }
+  if (!Number.isSafeInteger(config.context_window_tokens) || config.context_window_tokens < 1024 || config.context_window_tokens > 2e6) {
+    invalid("context_window_tokens", "\u5FC5\u987B\u662F 1024 \u5230 2000000 \u4E4B\u95F4\u7684\u6574\u6570");
+  }
+  if (!Number.isSafeInteger(config.recent_interaction_rounds) || config.recent_interaction_rounds < 1 || config.recent_interaction_rounds > 20) {
+    invalid("recent_interaction_rounds", "\u5FC5\u987B\u662F 1 \u5230 20 \u4E4B\u95F4\u7684\u6574\u6570");
+  }
   return config;
 }
 function engineOptions(config) {
@@ -4245,7 +4676,11 @@ function engineOptions(config) {
     maxRounds: config.max_tool_rounds,
     planApprovalMode: config.planApprovalMode,
     maxEscalations: config.max_escalations,
-    maxToolsPerStep: config.max_tools_per_step
+    maxToolsPerStep: config.max_tools_per_step,
+    autoCompactEnabled: config.auto_compact_enabled,
+    autoCompactThreshold: config.auto_compact_threshold,
+    contextWindowTokens: config.context_window_tokens,
+    recentInteractionRounds: config.recent_interaction_rounds
   };
 }
 function roleConfig(config, role) {
@@ -4315,7 +4750,9 @@ function createConfigStore(ctx, { onChange = () => {
         await settings.write(validate({ ...defaultConfig(), ...raw2 }));
       }
       remember(raw2);
-      return { raw: raw2, next: { ...defaultConfig(), ...raw2 } };
+      const next2 = validate({ ...defaultConfig(), ...raw2 });
+      await syncHostConfig(next2);
+      return { raw: raw2, next: next2 };
     }
     const values = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
     assertActive2();
@@ -4324,6 +4761,33 @@ function createConfigStore(ctx, { onChange = () => {
     const next = defaultConfig();
     for (const field of CONFIG_FIELDS) if (raw[field] != null) next[field] = raw[field];
     return { raw, next };
+  }
+  async function syncHostConfig(next) {
+    const values = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
+    assertActive2();
+    const changed = CONFIG_FIELDS.filter((field, index) => JSON.stringify(values[index] ?? null) !== JSON.stringify(next[field] ?? null));
+    if (changed.length) await writeHostConfig(next, changed);
+  }
+  async function writeHostConfig(next, fields) {
+    const values = await Promise.all(fields.map((field) => ctx.storage.get(`config.${field}`)));
+    const previous = Object.fromEntries(fields.map((field, index) => [field, values[index]]));
+    const written = [];
+    try {
+      for (const field of fields) {
+        assertActive2();
+        written.push(field);
+        await ctx.storage.set(`config.${field}`, next[field]);
+      }
+    } catch (error) {
+      const rollback = await Promise.allSettled(written.map((field) => previous[field] == null ? ctx.storage.delete(`config.${field}`) : ctx.storage.set(`config.${field}`, previous[field])));
+      const failed = rollback.filter((result) => result.status === "rejected").length;
+      throw new Error(`\u5BBF\u4E3B\u914D\u7F6E\u540C\u6B65\u5931\u8D25${failed ? `\uFF0C${failed} \u9879\u56DE\u6EDA\u5931\u8D25` : "\uFF0C\u5DF2\u56DE\u6EDA"}\uFF1A${redact2(error?.message ?? "\u5B58\u50A8\u9519\u8BEF")}`);
+    }
+    return async () => {
+      const rollback = await Promise.allSettled(written.map((field) => previous[field] == null ? ctx.storage.delete(`config.${field}`) : ctx.storage.set(`config.${field}`, previous[field])));
+      const failed = rollback.filter((result) => result.status === "rejected").length;
+      if (failed) throw new Error(`\u5BBF\u4E3B\u914D\u7F6E\u56DE\u6EDA\u5931\u8D25\uFF0C${failed} \u9879\u672A\u80FD\u6062\u590D\u3002`);
+    };
   }
   function commit(next) {
     assertActive2();
@@ -4335,7 +4799,8 @@ function createConfigStore(ctx, { onChange = () => {
   const refresh = () => {
     const result = enqueue(async () => {
       try {
-        commit(validate((await read()).next));
+        const next = validate((await read()).next);
+        commit(next);
       } catch (error) {
         loadError = safeError2(error);
         throw error;
@@ -4398,8 +4863,18 @@ function createConfigStore(ctx, { onChange = () => {
         const fields = Object.keys(patch).filter((field) => !(field.endsWith("_api_key") && patch[field] === ""));
         if (settings) {
           assertAllowed();
-          await settings.write(next);
-          commit(next);
+          const rollbackHost = await writeHostConfig(next, fields);
+          try {
+            await settings.write(next);
+            commit(next);
+          } catch (error) {
+            try {
+              await rollbackHost();
+            } catch (rollbackError) {
+              throw new Error(`\u5171\u4EAB\u914D\u7F6E\u4FDD\u5B58\u5931\u8D25\uFF1A${redact2(error?.message ?? "\u6587\u4EF6\u5199\u5165\u9519\u8BEF")}\uFF1B${redact2(rollbackError.message)}`);
+            }
+            throw error;
+          }
           await ctx.events.emit("plugin-config://changed", { pluginId: ctx.pluginId, source: eventSource });
           return { updatedFields: fields, message: "\u914D\u7F6E\u5DF2\u4FDD\u5B58\uFF0CGUI \u4E0E CLI \u5171\u7528\u6B64\u8BBE\u7F6E\u3002" };
         }
@@ -5148,17 +5623,21 @@ function createEngineToolbox({ ctx, workspacePath, onEvent, assertActive: assert
 var ACTIVE_PHASES = /* @__PURE__ */ new Set(["planning", "executing", "escalated", "awaiting_plan_approval", "paused"]);
 var USAGE_FIELDS = ["input_tokens", "output_tokens", "total_tokens"];
 var emptyUsage2 = () => Object.fromEntries(USAGE_FIELDS.map((field) => [field, 0]));
-function createRuntime(ctx, { settings } = {}) {
+function createRuntime(ctx, { settings, settingsPollMs = 2e3 } = {}) {
   let disposed = false;
   let configRevision = 0;
+  let configurationError = null;
   const controllers = /* @__PURE__ */ new Set();
+  const workspaceControllers = /* @__PURE__ */ new Map();
   const store = createConfigStore(ctx, {
     settings,
     onChange: (options) => {
+      configurationError = null;
       configRevision += 1;
       for (const controller of controllers) controller.setOptions(options);
     },
     onError: (error) => {
+      configurationError = error.message;
       console.error("[OC Orchestrator]", error.message);
       for (const controller of controllers) controller.configError(error.message);
     }
@@ -5166,6 +5645,33 @@ function createRuntime(ctx, { settings } = {}) {
   const configListener = ctx.events.on("plugin-config://changed", (event) => {
     if (!disposed && event?.pluginId === ctx.pluginId && !store.ownsEvent(event)) return store.refresh();
   });
+  let settingsTimer;
+  let settingsFingerprint;
+  if (settings) {
+    const poll = async () => {
+      try {
+        const raw = await settings.read();
+        if (disposed) return;
+        const fingerprint = JSON.stringify(raw);
+        if (fingerprint !== settingsFingerprint) {
+          await store.refresh();
+          settingsFingerprint = fingerprint;
+        }
+      } catch (error) {
+        if (!disposed) {
+          settingsFingerprint = void 0;
+          try {
+            await store.refresh();
+          } catch (refreshError) {
+            console.error("[OC Orchestrator] \u5171\u4EAB\u8BBE\u7F6E\u540C\u6B65\u5931\u8D25", refreshError.message);
+          }
+        }
+      } finally {
+        if (!disposed) settingsTimer = setTimeout(poll, settingsPollMs);
+      }
+    };
+    settingsTimer = setTimeout(poll, settingsPollMs);
+  }
   function createController({ workspacePath, onState, onEvent } = {}) {
     if (disposed) throw new Error("\u63D2\u4EF6\u5DF2\u91CA\u653E\u3002");
     let closed = false;
@@ -5178,10 +5684,16 @@ function createRuntime(ctx, { settings } = {}) {
         configRevision,
         providers: Object.fromEntries(["planner", "executor"].map((role) => {
           const config = store.role(role);
-          return [role, { protocol: config.protocol, model: config.model, reasoning: config.reasoning }];
+          return [role, {
+            protocol: config.protocol,
+            model: config.model,
+            reasoning: config.reasoning,
+            engine: config.agent_engine,
+            providerId: config.provider_id
+          }];
         }))
       };
-      return store.sanitize({ ...state, ...providerState, usage });
+      return store.sanitize({ ...state, ...providerState, usage, configurationError });
     };
     function publish(state = engine.snapshot()) {
       if (closed || disposed) return;
@@ -5239,7 +5751,7 @@ function createRuntime(ctx, { settings } = {}) {
           assertActive2();
           let result;
           try {
-            result = await provider.complete(
+            result = store.role(role).protocol === "host_agent" ? await completeHostAgent(ctx, { ...store.role(role), role, workspacePath }, completion, callOptions) : await provider.complete(
               { ...store.role(role), role, cwd: store.role(role).codex_cwd || workspacePath },
               completion.system,
               completion.messages,
@@ -5277,6 +5789,7 @@ function createRuntime(ctx, { settings } = {}) {
       },
       configError(message) {
         safeEvent({ type: "configuration_error", message });
+        publish();
       },
       dispose() {
         if (closed) return;
@@ -5317,6 +5830,10 @@ function createRuntime(ctx, { settings } = {}) {
       cancel() {
         return exposeState(closed || disposed ? engine.snapshot() : engine.cancel());
       },
+      compress() {
+        assertActive2();
+        return engine.compress();
+      },
       importConfig(text) {
         assertActive2();
         return store.importConfig(text, { assertAllowed() {
@@ -5354,19 +5871,49 @@ function createRuntime(ctx, { settings } = {}) {
       exportConfig: facade.exportConfig,
       approvePlan: facade.approvePlan,
       setPlanApprovalMode: facade.setPlanApprovalMode,
+      compress: facade.compress,
       dispose: owner.dispose
     });
   }
   return {
     createController,
+    acquireController({ workspacePath, onState, onEvent } = {}) {
+      if (!workspacePath) throw new Error("OC \u9700\u8981\u5DE5\u4F5C\u533A\u8DEF\u5F84\u3002");
+      let entry = workspaceControllers.get(workspacePath);
+      if (!entry) {
+        const events = /* @__PURE__ */ new Set();
+        const controller = createController({ workspacePath, onEvent: (event) => {
+          for (const fn of events) fn(event);
+        } });
+        entry = { controller, events };
+        workspaceControllers.set(workspacePath, entry);
+      }
+      if (onEvent) entry.events.add(onEvent);
+      const unsubscribe = onState ? entry.controller.engine.subscribe(onState) : () => {
+      };
+      return { ...entry.controller, dispose() {
+        unsubscribe();
+        entry.events.delete(onEvent);
+      } };
+    },
+    exportConfig: () => store.exportConfig(),
+    importConfig: (text) => store.importConfig(text, { assertAllowed() {
+      for (const controller of controllers) controller.assertConfigImportAllowed();
+    } }),
+    async catalog(workspacePath) {
+      if (typeof ctx.agent?.catalog !== "function" || typeof ctx.agent?.start !== "function") throw new Error("\u5F53\u524D CC GUI \u7F3A\u5C11 ctx.agent.catalog/start\uFF1BOC \u7981\u6B62\u964D\u7EA7\u3002");
+      return validateAgentCatalog(await ctx.agent.catalog(workspacePath));
+    },
     refreshConfig: () => store.refresh(),
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearTimeout(settingsTimer);
       configListener();
       try {
         for (const controller of [...controllers]) controller.dispose();
       } finally {
+        workspaceControllers.clear();
         store.dispose();
       }
     }
@@ -5375,14 +5922,15 @@ function createRuntime(ctx, { settings } = {}) {
 
 // src/plugin/activate.js
 function activate(ctx) {
+  for (const name of ["registerComposerStatusItem", "registerSettingsSection", "openSettings", "registerPanelTab"]) {
+    if (typeof ctx.ui?.[name] !== "function") throw new Error(`CC GUI SDK \u7F3A\u5931 ctx.ui.${name}\uFF1BOC \u65E0\u6CD5\u52A0\u8F7D\u3002`);
+  }
+  if (typeof ctx.agent?.catalog !== "function" || typeof ctx.agent?.start !== "function") throw new Error("CC GUI SDK \u7F3A\u5931\u5BBF\u4E3B agent \u6E20\u9053\u80FD\u529B\uFF1BOC \u65E0\u6CD5\u52A0\u8F7D\u3002");
   const runtime = createRuntime(ctx, { settings: createSharedSettings(ctx) });
   try {
-    const Panel = createPanel(ctx, runtime.createController);
-    ctx.ui.registerPanelTab({
-      key: "oc-orchestrator",
-      label: () => "OC Orchestrator",
-      component: Panel
-    });
+    ctx.ui.registerPanelTab({ key: "oc-orchestrator", label: () => "OC \u4EFB\u52A1", component: createPanel(ctx, runtime.acquireController) });
+    ctx.ui.registerSettingsSection({ key: "oc-orchestrator", label: () => "OC Orchestrator", component: createSettings(ctx, runtime) });
+    ctx.ui.registerComposerStatusItem({ key: "oc-orchestrator", component: createCapsule(ctx, runtime), order: 20 });
   } catch (error) {
     runtime.dispose();
     throw error;

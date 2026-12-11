@@ -95,3 +95,47 @@ Executor Local: 8000 字符 · ≈2000 Token · 局部窗口 6000 字符 · 已�
 ```
 
   The CLI output is from a real Node CLI process with an isolated settings fixture. Neither is a screenshot or manual re-check of the CC GUI window.
+
+## Composer capsule, native settings and auto-compaction (2026-12-12)
+
+Local capability inspection:
+
+- Running binary: `C:/Users/azhou/AppData/Local/CC GUI/ccgui-next.exe`, ProductVersion/FileVersion **1.2.8**.
+- Its installed `skills/ccgui-plugin-creator/references/sdk-api.md` identifies **SDK 0.3.28**. Lines 72/247 describe `registerComposerStatusItem` after the branch switcher in the composer status row; lines 237/257 declare native settings registration/deep link. Required grants: `ui:composer-status`, `ui:settings-section`.
+- Lines 443/445 declare `agent.catalog(workspacePath)` and `agent.start({engine,prompt,workspacePath,model,providerId,sessionId,readOnly,requestId})`. There is no thinking/effort parameter. Host worker thinking is therefore restricted to the host default; unsupported overrides are rejected.
+- Host catalog responses are validated before using their providers/models. Both host workers require catalog `readOnly=true`; OC executes their structured tool requests through its own approval pipeline. The Windows Codex host capability does not supply this guarantee and is disabled rather than silently substituted.
+- Standalone CLI has no `ctx.agent`: it displays saved host channel settings, but refuses to execute them. The child-process CLI test verifies explicit failure, without substituting another provider.
+
+The native settings page replaces the former panel form/JSON editor. Composer and task panel acquire the same workspace controller; unmounting a view releases its lease, while plugin disposal cancels and cleans the engine. File changes refresh GUI settings via a two-second comparison loop; the CLI watches the same file. Synchronization failures are surfaced, rather than continuing model calls with silently stale configuration.
+
+Three-scope compression uses a configurable Token window (default 128,000), a 75% default trigger, structured checkpoints and measured savings. Original task, latest Plan/locked steps, verification/Diff, unresolved errors and recent original turns are retained. No fixed 40,000-character pruning branch remains. In-flight manual requests wait for a complete boundary; paused/approval states compact immediately without granting approval. Mandatory content can remain above threshold when no older history is available to fold.
+
+Standalone CLI output from an isolated shared-settings fixture (real Node process, no network):
+
+```text
+Planner: gpt-6.1-sol [medium] (codex_cli)
+Executor: gpt-6.1-sol [low] (codex_cli)
+阶段: idle
+Shared Context: 92/512000 字符 (0.0%) · 估算 23 Token · 实际 Token 未提供 · 已压缩 0 次
+Planner Context: 0/512000 字符 (0.0%) · 估算 0 Token · 实际 Token 未提供 · 已压缩 0 次
+Executor Context: 0/512000 字符 (0.0%) · 估算 0 Token · 实际 Token 未提供 · 已压缩 0 次
+自动压缩: 开启 · 触发 75%。Token 按字符估算，实际输入单独列示。
+```
+
+Manual CC GUI overwrite-install acceptance remains to be performed: install `dist/oc-orchestrator`, open the composer capsule, follow its gear to native settings, save and compare CLI status; submit/review a task, inspect Diff, trigger compression, and inspect light/dark themes. Host agent event handling is tested with a contract fixture, not a live host agent execution. No claim of completed GUI screenshot or host model E2E is made.
+
+Final verification, performed in the requested sequence:
+
+| Command | Result |
+|---|---|
+| `npm test` | Exit 0; **197 passed, 0 failed**, 22.04 seconds |
+| `npm run package` | Exit 0; rebuilt `dist/oc-orchestrator` at version **0.2.0** |
+| `npm run build -- --check` | Exit 0; **286,602 bytes**, no external imports |
+| `git diff --check` | Exit 0 |
+| Repository backup/temp and CSS hard-coded color/legacy token scans | 0 matches |
+
+Full logs: `validation/final-tests.log`, `validation/package.log`, `validation/build-check.log` (local artifacts; logs are Git-ignored). Pi usage uses the host's native `{input,output,cacheRead,cacheWrite}` fields: input includes fresh input + cache read + cache write, cached input includes only cache read; Codex's cached input is already included in reported input. A fixture verifies the Pi mapping without counting cache twice.
+
+Changed implementation files: `src/core/context.js`, `src/core/orchestrator-engine.js`; `src/plugin/config.js`, `src/plugin/runtime.js`, `src/plugin/host-agent.js`, `src/plugin/activate.js`; `src/ui/settings.js`, `src/ui/panel.js`, `src/ui/capsule.js`; `bin/oc.js`, `bin/status.js`; `manifest.json`, `styles.css`. Updated/added tests: core auto-compaction/context metrics, plugin activation/host-agent/shared persistence, UI panel/review/native surfaces, CLI. Documentation: `README.md`, `VALIDATION.md`; generated `main.js` and `dist/oc-orchestrator` refreshed.
+
+Host implementation details were checked against the local desktop-cc-gui source in addition to the installed SDK declarations: `src/features/plugins/conversation/agent-catalog.ts:18` (Codex readOnly platform/version condition), `:30` (catalog shape); `src-tauri/src/plugin_caps.rs:221` (request-derived run ID); `src-tauri/src/engine/reader.rs:542` (string deltas), `:639` (usage forwarding); `src-tauri/src/engine/pi_family.rs:972` (text delta), `:1156` (native usage); `src/features/chat/usage.ts:50` and `:74` (cache normalization). Those source checks support adapter contract choices; they do not replace an installed host agent E2E.
