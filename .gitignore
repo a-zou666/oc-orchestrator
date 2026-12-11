@@ -2,4 +2,5 @@ node_modules/
 *.log
 config.local.json
 config.json
+!dist/oc-orchestrator/config.json
 .test-*/

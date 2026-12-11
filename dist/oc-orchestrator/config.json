@@ -1,0 +1,30 @@
+{
+  "planner_protocol": "codex_cli",
+  "planner_base_url": "https://api.xingchiapi.com/v1",
+  "planner_api_key": "",
+  "planner_model": "gpt-6.1-sol",
+  "planner_http_headers": {
+    "x-openai-actor-authorization": "local-image-extension"
+  },
+  "planner_reasoning": {
+    "effort": "medium"
+  },
+  "executor_protocol": "codex_cli",
+  "executor_base_url": "https://api.xingchiapi.com/v1",
+  "executor_api_key": "",
+  "executor_model": "gpt-6.1-sol",
+  "executor_http_headers": {
+    "x-openai-actor-authorization": "local-image-extension"
+  },
+  "executor_reasoning": {
+    "effort": "medium"
+  },
+  "max_tool_rounds": 24,
+  "max_escalations": 3,
+  "max_tools_per_step": 40,
+  "planApprovalMode": "auto",
+  "planner_codex_bin": "codex",
+  "planner_codex_cwd": "",
+  "executor_codex_bin": "codex",
+  "executor_codex_cwd": ""
+}
