@@ -249,3 +249,45 @@ test("direct engine, callback-only state, and missing config capabilities are su
   assert.match(view.text(), /尚未提供 exportConfig/);
   view.unmount();
 });
+
+
+test("visual settings hydrate persisted roles, save thinking and custom headers, and restore on remount", async (t) => {
+  const engine = engineFixture();
+  let persisted = { planner_protocol: "codex_cli", planner_model: "gpt-6.1-sol", planner_reasoning: { effort: "medium" }, planner_api_key: "", executor_protocol: "openai_responses", executor_model: "gpt-6.1-sol", executor_reasoning: { reasoning_effort: "low" }, executor_api_key: "", executor_http_headers: { "X-Project": "oc" } };
+  const factory = () => ({ engine, ready: async () => {}, exportConfig: async () => JSON.stringify(persisted), importConfig: async (text) => {
+    persisted = JSON.parse(text);
+    engine.emit({ providers: Object.fromEntries(["planner", "executor"].map((role) => [role, { model: persisted[`${role}_model`], protocol: persisted[`${role}_protocol`], reasoning: persisted[`${role}_reasoning`] }])) });
+  } });
+  const view = renderPanel(factory); t.after(() => view.unmount());
+  for (let i = 0; i < 8; i++) { await Promise.resolve(); view.flush(); }
+  assert.match(view.text(), /Planner: gpt-6.1-sol \[medium\]/);
+  assert.match(view.text(), /Executor: gpt-6.1-sol \[low\]/);
+  const control = (label) => view.find((node) => node.props["aria-label"] === label)[0];
+  assert.equal(control("Planner（规划） 模型").props.value, "gpt-6.1-sol");
+  control("Planner（规划） Thinking / Reasoning").props.onChange({ target: { value: "high" } }); view.flush();
+  control("Executor（执行） Header 1 值").props.onChange({ target: { value: "project-new" } }); view.flush();
+  await view.button("保存设置").props.onClick();
+  for (let i = 0; i < 8; i++) { await Promise.resolve(); view.flush(); }
+  assert.equal(persisted.planner_reasoning.effort, "high");
+  assert.equal(persisted.executor_reasoning.reasoning_effort, "low");
+  assert.equal(persisted.executor_http_headers["X-Project"], "project-new");
+  assert.match(view.text(), /Planner: gpt-6.1-sol \[high\]/);
+  const second = renderPanel(factory); t.after(() => second.unmount());
+  for (let i = 0; i < 8; i++) { await Promise.resolve(); second.flush(); }
+  assert.match(second.text(), /Planner: gpt-6.1-sol \[high\]/);
+  assert.equal(second.find((node) => node.type === "details" && textOf(node).startsWith("高级 JSON 编辑"))[0].props.open, undefined);
+});
+
+test("context cards show estimated and actual input, pruning fall and cache subset", () => {
+  const engine = engineFixture(); const view = renderPanel(() => ({ engine }));
+  const metric = { characters: 39000, estimatedTokens: 9750, actualTokens: 10000, limitCharacters: 40000, ratio: .975, pruneCount: 0 };
+  engine.emit({ contextMetrics: { shared: { ...metric, actualTokens: null }, planner: metric, executor: { ...metric, windowCharacters: 39000, windowRatio: .975 } }, usage: { planner: { input_tokens: 100, cached_input_tokens: 50, output_tokens: 5, total_tokens: 105 } } });
+  assert.match(view.text(), /共享 Shared.*39000 字符.*实测输入：暂无.*Planner Local.*最近请求实测输入：10000/s);
+  assert.match(view.text(), /50 \/ 50.0%/);
+  engine.emit({ contextMetrics: { shared: metric, planner: metric, executor: { ...metric, characters: 8000, estimatedTokens: 2000, windowCharacters: 6000, windowRatio: .15, pruneCount: 1 } } });
+  assert.match(view.text(), /Executor Local.*8000 字符.*15.0%.*局部窗口 6000 字符 · 已剪枝 1 次/s);
+  const bar = view.find((node) => node.props["aria-label"] === "Executor Local 上下文阈值")[0];
+  assert.equal(bar.props.value, .15);
+  console.log("PANEL: " + view.text().slice(0, view.text().indexOf("计划审批")));
+  view.unmount();
+});

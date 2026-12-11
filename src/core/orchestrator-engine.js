@@ -371,6 +371,8 @@ export class OrchestratorEngine {
     this.emission = 0;
     this.stage = 0;
     this.toolTail = Promise.resolve();
+    this.contextFrames = { planner: null, executor: null };
+    this.contextPruneCount = 0;
     this.state = {
       phase: "idle",
       uiPhase: null,
@@ -407,6 +409,7 @@ export class OrchestratorEngine {
   }
 
   snapshot() {
+    this._refreshContextMetrics();
     return clone(this.state);
   }
 
@@ -422,6 +425,10 @@ export class OrchestratorEngine {
     const prior = this.state;
     const interrupted = ["planning", "executing", "escalated", "awaiting_plan_approval", "paused"].includes(prior.phase) && Boolean(prior.request);
     const handoff = interrupted ? this._compactHandoff("User interruption") : null;
+    if (!interrupted) {
+      this.contextFrames = { planner: null, executor: null };
+      this.contextPruneCount = 0;
+    }
     this._invalidateActiveRun();
     const generation = this.generation;
     this.activeController = new AbortController();
@@ -667,6 +674,7 @@ export class OrchestratorEngine {
     const definitions = this._planningDefinitions();
     const system = this._plannerPrompt(mode);
     const messages = [{ role: "user", content: this._plannerInput(runtime, mode, incident) }];
+    this._trackContext("planner", system, messages, definitions);
     let toolRound = 0;
 
     while (this._isCurrent(runtime.generation)) {
@@ -683,6 +691,8 @@ export class OrchestratorEngine {
           cause: error?.name ?? "Error"
         });
       }
+      this._assertCurrent(runtime.generation);
+      this._recordContextUsage("planner", result);
       this._assertCurrent(runtime.generation);
       const calls = responseToolCalls(result);
       const text = responseText(result);
@@ -728,6 +738,7 @@ export class OrchestratorEngine {
     const definitions = this._executorDefinitions();
     const system = this._executorPrompt();
     const messages = [{ role: "user", content: this._executorInput(runtime) }];
+    this._trackContext("executor", system, messages, definitions);
     let stageCalls = 0;
     let stageRounds = 0;
 
@@ -746,6 +757,8 @@ export class OrchestratorEngine {
           incident: this._makeIncident("executor_api_error", `Executor API request failed: ${safeSummary(error?.message ?? error, 1000)}`, runtime)
         };
       }
+      this._assertCurrent(runtime.generation);
+      this._recordContextUsage("executor", result);
       this._assertCurrent(runtime.generation);
       let calls;
       try { calls = responseToolCalls(result); } catch (error) {
@@ -872,6 +885,8 @@ export class OrchestratorEngine {
       stageRounds += 1;
       if (stageCalls >= this.reviewInterval || stageRounds >= this.reviewInterval || JSON.stringify(messages).length > MAX_CONTEXT) {
         this.state = { ...this.state, handoff: buildHandoff(this.state, "context_compaction") };
+        this.contextPruneCount += 1;
+        this._trackContext("executor", system, [{ role: "user", content: this._executorInput(runtime) }], definitions, false);
         this._activity("Executor batch finished; logs compacted for periodic Planner review.");
         this._emit();
         return { type: "checkpoint" };
@@ -1446,6 +1461,53 @@ export class OrchestratorEngine {
         diagnostics: [...this.state.diagnostics, ...failures.map((message) => ({ at: new Date().toISOString(), source: "state_listener", message }))].slice(-20)
       };
     }
+  }
+
+  // Track the exact canonical request passed to the adapter, never expose its text.
+  // Provider-specific wire framing and native CLI internal turns are not visible here.
+  _trackContext(role, system, messages, tools, emit = true) {
+    this.contextFrames[role] = { system, messages, tools, actualTokens: null, actualRequest: null };
+    if (emit) this._emit();
+  }
+
+  _recordContextUsage(role, result) {
+    const frame = this.contextFrames[role];
+    const tokens = result?.usage?.input_tokens;
+    if (frame && Number.isSafeInteger(tokens) && tokens >= 0) {
+      frame.actualTokens = tokens;
+      frame.actualRequest = JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools });
+    }
+    this._emit();
+  }
+
+  _refreshContextMetrics() {
+    const measure = (characters, extra = {}) => ({
+      characters, estimatedTokens: Math.ceil(characters / 4), actualTokens: null,
+      actualTokenScope: null, limitCharacters: MAX_CONTEXT, ratio: characters / MAX_CONTEXT,
+      pruneCount: 0, ...extra
+    });
+    const local = (role) => {
+      const frame = this.contextFrames[role];
+      if (!frame) return measure(0, role === "executor" ? {
+        pruneCount: this.contextPruneCount, windowCharacters: 0,
+        windowLimitCharacters: MAX_CONTEXT, windowRatio: 0
+      } : {});
+      const request = JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools });
+      const windowCharacters = JSON.stringify(frame.messages).length;
+      const actualTokens = request === frame.actualRequest ? frame.actualTokens : null;
+      return measure(request.length, {
+        actualTokens, actualTokenScope: actualTokens === null ? null : "last_provider_completion",
+        ...(role === "executor" ? { pruneCount: this.contextPruneCount, windowCharacters,
+          windowLimitCharacters: MAX_CONTEXT, windowRatio: windowCharacters / MAX_CONTEXT } : {})
+      });
+    };
+    const shared = JSON.stringify({ artifact: this.state.artifact, handoff: this.state.handoff,
+      userMessages: this.state.userMessages, sessionContext: this.state.sessionContext });
+    this.state = { ...this.state, contextMetrics: {
+      estimateMethod: "ceil(characters / 4)",
+      limitKind: "monitoring_and_compaction_threshold_not_model_limit",
+      shared: measure(shared.length), planner: local("planner"), executor: local("executor")
+    } };
   }
 
   _modelName(provider) {

@@ -7,11 +7,14 @@ const ACTIVE_PHASES = new Set(["planning", "executing", "escalated", "awaiting_p
 const USAGE_FIELDS = ["input_tokens", "output_tokens", "total_tokens"];
 const emptyUsage = () => Object.fromEntries(USAGE_FIELDS.map((field) => [field, 0]));
 
-export function createRuntime(ctx) {
+export function createRuntime(ctx, { settings } = {}) {
   let disposed = false;
+  let configRevision = 0;
   const controllers = new Set();
   const store = createConfigStore(ctx, {
+    settings,
     onChange: (options) => {
+      configRevision += 1;
       for (const controller of controllers) controller.setOptions(options);
     },
     onError: (error) => {
@@ -32,9 +35,10 @@ export function createRuntime(ctx) {
     const exposeState = (state) => {
       const providerState = disposed ? {} : {
         ...store.engineOptions,
+        configRevision,
         providers: Object.fromEntries(["planner", "executor"].map((role) => {
           const config = store.role(role);
-          return [role, { protocol: config.protocol, model: config.model }];
+          return [role, { protocol: config.protocol, model: config.model, reasoning: config.reasoning }];
         })),
       };
       return store.sanitize({ ...state, ...providerState, usage });
@@ -203,6 +207,7 @@ export function createRuntime(ctx) {
 
   return {
     createController,
+    refreshConfig: () => store.refresh(),
     dispose() {
       if (disposed) return;
       disposed = true;

@@ -453,3 +453,56 @@ test("malformed native tool arguments retain toolCallId and are repaired on the 
     });
   }
 });
+
+
+test("HTTP adapters preserve provider cache usage without double-counting cached input", async (t) => {
+  const cases = [
+    {
+      name: "OpenAI Chat Completions", protocol: "openai", config: openAIConfig(),
+      payload: { choices: [{ message: { role: "assistant", content: "ok" } }],
+        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, prompt_tokens_details: { cached_tokens: 6 } } },
+      expected: { input_tokens: 10, output_tokens: 2, total_tokens: 12, cached_input_tokens: 6 }
+    },
+    {
+      name: "OpenAI Responses", protocol: "openai_responses", config: responsesConfig(),
+      payload: { output: [responseMessage("ok")],
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12, input_tokens_details: { cached_tokens: 6 } } },
+      expected: { input_tokens: 10, output_tokens: 2, total_tokens: 12, cached_input_tokens: 6 }
+    },
+    {
+      name: "Gemini", protocol: "gemini", config: geminiConfig(),
+      payload: { candidates: [{ content: { role: "model", parts: [{ text: "ok" }] } }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, totalTokenCount: 12, cachedContentTokenCount: 6 } },
+      expected: { input_tokens: 10, output_tokens: 2, total_tokens: 12, cached_input_tokens: 6 }
+    },
+    {
+      name: "Anthropic Messages", protocol: "anthropic", config: anthropicConfig(),
+      payload: { content: [{ type: "text", text: "ok" }],
+        usage: { input_tokens: 4, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 5 } },
+      expected: { input_tokens: 12, output_tokens: 2, total_tokens: 14, cached_input_tokens: 3 }
+    }
+  ];
+  for (const entry of cases) {
+    await t.test(entry.name, async () => {
+      const { provider } = makeProvider(() => ({ status: 200, data: entry.payload }));
+      const result = await provider.complete(entry.config, "system", [{ role: "user", content: "hello" }], []);
+      assert.deepEqual(result.usage, entry.expected);
+    });
+  }
+});
+
+test("cache aggregation accumulates across native argument repair and leaves uncached usage shape unchanged", async () => {
+  const replies = [
+    { choices: [{ message: { role: "assistant", content: null, tool_calls: [
+      { id: "cache-call", type: "function", function: { name: "lookup", arguments: '{"query":' } }
+    ] } }], usage: { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 4 } } },
+    { choices: [{ message: { role: "assistant", content: "ok" } }],
+      usage: { prompt_tokens: 7, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3 } } }
+  ];
+  const { provider } = makeProvider(() => ({ status: 200, data: replies.shift() }));
+  const result = await provider.complete(openAIConfig(), "", [{ role: "user", content: "hello" }], []);
+  assert.deepEqual(result.usage, { input_tokens: 17, output_tokens: 3, total_tokens: 20, cached_input_tokens: 7 });
+  const uncached = makeProvider(() => ({ status: 200, data: successResponse("openai") }));
+  const noCache = await uncached.provider.complete(openAIConfig(), "", [{ role: "user", content: "hello" }], []);
+  assert.deepEqual(noCache.usage, { input_tokens: 2, output_tokens: 3, total_tokens: 5 });
+});

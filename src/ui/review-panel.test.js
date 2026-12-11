@@ -149,6 +149,6 @@ test("panel renders exact per-role token counters and core non-git diff summarie
   const view = reviewPanel(); t.after(() => view.unmount());
   view.emit({ usage: { planner: { input_tokens: 17, output_tokens: 8, total_tokens: 25 }, executor: { input_tokens: 23, output_tokens: 19, total_tokens: 42 } }, diffSummary: "非 Git 工作区：已记录文件变更" });
   const rows = view.find((node) => node.type === "tr");
-  assert.deepEqual(rows.map((row) => row.children.map(textOf)), [["角色", "输入", "输出", "总计"], ["Planner", "17", "8", "25"], ["Executor", "23", "19", "42"]]);
+  assert.deepEqual(rows.map((row) => row.children.map(textOf)), [["角色", "输入", "输出", "总计", "缓存输入 / 占比"], ["Planner", "17", "8", "25", "0 / 0.0%"], ["Executor", "23", "19", "42", "0 / 0.0%"]]);
   assert.match(view.text(), /非 Git 工作区：已记录文件变更/);
 });

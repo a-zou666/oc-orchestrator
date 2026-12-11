@@ -7,12 +7,17 @@ CC GUI 可安装插件，实现单会话 Planner / Executor 规划执行闭环�
 ## 安装与配置
 
 1. CC GUI → 插件 → 从本地目录安装 → 选择包含 `manifest.json` 与 `main.js` 的目录。
-2. 打开 OC 面板中的 **JSON 配置 · config.json**。将根目录 `config.json` 的内容粘贴到编辑器，分别填写 Planner、Executor 的协议、Base URL、API Key、模型名与 `reasoning` 后导入；也可在宿主插件设置中填写。
-3. 点击 **读取当前配置** 可导出配置结构；密钥留空，导入时密钥为空表示保留已存值。要清空已存密钥，请在宿主插件设置中清空对应字段。
-4. 在 OC 面板发送任务。可切换 **Review / Auto**：Review 模式在每版计划执行前等待“批准执行”，或填写修改意见后“打回修改”；Auto 自动接纳计划。两种模式的写文件和命令操作仍逐项批准/拒绝。
-5. 执行中可继续发送消息。正在执行的物理工具先收尾，再采集工作区变化并交给 Planner 审计。
+2. 打开 OC 面板的 **模型与连接设置**，设置 Planner 与 Executor 的协议、模型、推理档位、Base URL、API Key 和自定义 Header；旧 JSON 编辑器收在“高级 JSON 编辑”折叠区。
+3. 点击 **保存设置** 后，顶部 Planner / Executor 徽章会立即显示已选模型和推理档位。
+4. 设置保存到当前 Windows 用户的 `%USERPROFILE%\.oc-orchestrator\settings.json`，CLI 与 GUI 读取同一份文件。该文件含 API Key 明文；本工具不提供凭据库加密，请仅使用受信任的 Windows 用户账户。留空 API Key 保存时保留已存密钥。
+5. 在 OC 面板发送任务。可切换 **Review / Auto**：Review 模式在每版计划执行前等待“批准执行”，或填写修改意见后“打回修改”；Auto 自动接纳计划。两种模式的写文件和命令操作仍逐项批准/拒绝。
+6. 执行中可继续发送消息。正在执行的物理工具先收尾，再采集工作区变化并交给 Planner 审计。
 
-`config.json` 是无密钥模板和导入格式，不会把填写的凭证编译进 `main.js`。凭证由宿主插件配置存储保存；该 SDK 未提供系统凭证库接口。
+`config.json` 是无密钥安装模板，不会把填写的凭证编译进 `main.js`。GUI 与 CLI 使用用户目录下的同一 `settings.json`；CLI 可设置 `OC_SETTINGS_PATH` 覆盖位置。
+
+## CLI
+
+`npm run cli -- --status` 只读取共享设置并显示双方模型/推理档位、上下文长度和累计 Token；不会调用模型。`npm run cli -- --prompt "任务"` 执行任务；HTTP Provider 通过 OC 分发的写文件和命令会逐项询问批准，`--yes` 明确批准这些 OC 操作。`codex_cli` Executor 的原生工具由 Codex CLI 在 workspace-write 沙箱中执行，按 CLI Provider 当前 `approval_policy=never` 不会逐工具询问；请在隔离工作区使用。交互模式下直接运行 `npm run cli`。Planner / Executor 的 Codex CLI 使用本机 Codex Provider 和凭据。
 
 ## 自定义 API
 

@@ -1130,24 +1130,45 @@ function addUsage(total, payload, protocol) {
     if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`${protocol} usage.${field} must be a non-negative integer.`);
     return value;
   };
-  const input = tokens(
-    protocol === "Gemini" ? usage.promptTokenCount ?? usage.inputTokenCount :
-      protocol.startsWith("OpenAI") ? usage.prompt_tokens ?? usage.input_tokens : usage.input_tokens,
-    "input_tokens",
-  );
+  const openAI = protocol.startsWith("OpenAI");
+  const inputDetails = protocol === "OpenAI Responses"
+    ? usage.input_tokens_details
+    : openAI ? usage.prompt_tokens_details : undefined;
+  if (inputDetails != null && !isPlainObject(inputDetails)) {
+    throw new TypeError(`${protocol} usage input token details must be an object.`);
+  }
+  const cacheRead = protocol === "Gemini"
+    ? tokens(usage.cachedContentTokenCount, "cachedContentTokenCount")
+    : protocol === "Anthropic"
+      ? tokens(usage.cache_read_input_tokens, "cache_read_input_tokens")
+      : tokens(inputDetails?.cached_tokens, "cached_tokens");
+  const cacheCreation = protocol === "Anthropic"
+    ? tokens(usage.cache_creation_input_tokens, "cache_creation_input_tokens")
+    : 0;
+  const hasCacheStats = protocol === "Gemini" ? Object.hasOwn(usage, "cachedContentTokenCount")
+    : protocol === "Anthropic" ? Object.hasOwn(usage, "cache_read_input_tokens") || Object.hasOwn(usage, "cache_creation_input_tokens")
+      : Object.hasOwn(inputDetails ?? {}, "cached_tokens");
+  // OpenAI and Gemini report cached input as a subset of input. Anthropic
+  // reports cache read/create counts separately, exclusive of input_tokens.
+  const reportedInput = protocol === "Gemini" ? usage.promptTokenCount ?? usage.inputTokenCount :
+    openAI ? usage.prompt_tokens ?? usage.input_tokens : usage.input_tokens;
+  const baseInput = tokens(reportedInput, "input_tokens");
+  const input = protocol === "Anthropic" ? baseInput + cacheRead + cacheCreation : baseInput;
   const output = tokens(
     protocol === "Gemini" ? usage.candidatesTokenCount ?? usage.outputTokenCount :
-      protocol.startsWith("OpenAI") ? usage.completion_tokens ?? usage.output_tokens : usage.output_tokens,
+      openAI ? usage.completion_tokens ?? usage.output_tokens : usage.output_tokens,
     "output_tokens",
   );
-  const reportedTotal = protocol === "Gemini" ? usage.totalTokenCount :
-    protocol.startsWith("OpenAI") ? usage.total_tokens : undefined;
+  const reportedTotal = protocol === "Gemini" ? usage.totalTokenCount : openAI ? usage.total_tokens : undefined;
   const sum = reportedTotal != null ? tokens(reportedTotal, "total_tokens") : input + output;
   const counters = { input_tokens: input, output_tokens: output, total_tokens: sum };
-  for (const [key, value] of Object.entries(counters)) {
-    if (!Number.isSafeInteger(total[key] + value)) throw new RangeError(`${protocol} usage.${key} exceeds the safe integer range.`);
+  if (hasCacheStats) {
+    counters.cached_input_tokens = cacheRead;
   }
-  for (const [key, value] of Object.entries(counters)) total[key] += value;
+  for (const [key, value] of Object.entries(counters)) {
+    if (!Number.isSafeInteger((total[key] ?? 0) + value)) throw new RangeError(`${protocol} usage.${key} exceeds the safe integer range.`);
+  }
+  for (const [key, value] of Object.entries(counters)) total[key] = (total[key] ?? 0) + value;
 }
 
 function parsedCall(id, name, raw, provider) {

@@ -207,7 +207,7 @@ export function roleConfig(config, role) {
 }
 
 /** Private credential store. Only redacted text and nonsecret receipts cross into the panel. */
-export function createConfigStore(ctx, { onChange = () => {}, onError = () => {} } = {}) {
+export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}, settings } = {}) {
   let config = defaultConfig();
   let pending = Promise.resolve();
   let disposed = false;
@@ -254,6 +254,16 @@ export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}
     return result;
   }
   async function read() {
+    if (settings) {
+      let raw = await settings.read();
+      if (raw === null) {
+        const values = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
+        raw = Object.fromEntries(CONFIG_FIELDS.flatMap((field, i) => values[i] == null ? [] : [[field, values[i]]]));
+        await settings.write(validate({ ...defaultConfig(), ...raw }));
+      }
+      remember(raw);
+      return { raw, next: { ...defaultConfig(), ...raw } };
+    }
     const values = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
     assertActive();
     const raw = Object.fromEntries(CONFIG_FIELDS.map((field, index) => [field, values[index]]));
@@ -316,6 +326,13 @@ export function createConfigStore(ctx, { onChange = () => {}, onError = () => {}
         for (const role of ROLES) if (patch[`${role}_api_key`] === "") next[`${role}_api_key`] = previous[`${role}_api_key`];
         validate(next);
         const fields = Object.keys(patch).filter((field) => !(field.endsWith("_api_key") && patch[field] === ""));
+        if (settings) {
+          assertAllowed();
+          await settings.write(next);
+          commit(next);
+          await ctx.events.emit("plugin-config://changed", { pluginId: ctx.pluginId, source: eventSource });
+          return { updatedFields: fields, message: "配置已保存，GUI 与 CLI 共用此设置。" };
+        }
         const written = [];
         try {
           for (const field of fields) {

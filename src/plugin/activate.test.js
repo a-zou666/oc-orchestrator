@@ -41,6 +41,7 @@ function host({ values = configured(), http = () => response({ type: "answer", a
   const executions = [];
   const processInvocations = [];
   const emissions = [];
+  let shared = null;
   const ctx = {
     pluginId: "oc-orchestrator",
     storage: {
@@ -61,6 +62,15 @@ function host({ values = configured(), http = () => response({ type: "answer", a
     },
     bridge: {
       async invoke(command, args) {
+        if (args.env?.OC_SETTINGS_ACTION) {
+          if (args.env.OC_SETTINGS_ACTION === 'read') reads.push('shared.settings');
+          if (args.env.OC_SETTINGS_ACTION === 'read') return { code: 0, stdout: JSON.stringify(shared), stderr: '' };
+          let payload = args.env.OC_SETTINGS_PAYLOAD;
+          for (let i=1; i<Number(args.env.OC_SETTINGS_PARTS); i++) payload += args.env['OC_SETTINGS_PAYLOAD_'+i];
+          shared = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+          for (const [key, value] of Object.entries(shared)) data.set('config.'+key, value);
+          return { code: 0, stdout: 'true', stderr: '' };
+        }
         if (command === "plugin_http_request") { requests.push(args); return http(args, requests.length); }
         assert.equal(command, "plugin_exec_run", "only documented bridges may be used");
         if (args.shell === false && !args.env) {

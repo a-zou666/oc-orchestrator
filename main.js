@@ -1,5 +1,102 @@
+// src/ui/settings.js
+var h = (r, tag, props, ...children) => r.createElement(tag, props, ...children);
+function reasonLabel(reasoning2 = {}) {
+  return reasoning2?.effort ?? reasoning2?.reasoning_effort ?? reasoning2?.thinkingConfig?.thinkingLevel ?? (reasoning2?.thinking?.type === "disabled" ? "none" : reasoning2?.thinking?.budget_tokens ?? reasoning2?.budget_tokens ?? reasoning2?.thinkingConfig?.thinkingBudget ?? "\u9ED8\u8BA4");
+}
+function changeReasoning(protocol, prior = {}, level, budget) {
+  const next = { ...prior };
+  for (const key of ["effort", "reasoning_effort", "thinking", "thinkingConfig", "budget_tokens"]) delete next[key];
+  if (protocol === "anthropic") {
+    next.thinking = level === "none" ? { type: "disabled" } : { type: "enabled", budget_tokens: Number(budget || 2048) };
+    if (level !== "none") next.max_tokens = Math.max(next.max_tokens ?? next.maxTokens ?? 4096, next.thinking.budget_tokens + 1024);
+  } else if (protocol === "gemini") next.thinkingConfig = level === "budget" ? { thinkingBudget: Number(budget || 2048) } : level === "none" ? { thinkingBudget: 0 } : { thinkingLevel: level };
+  else next[protocol === "codex_cli" ? "effort" : "reasoning_effort"] = level;
+  return next;
+}
+function SettingsFields(r, config, update, disabled) {
+  const set = (key, value) => update((prior) => ({ ...prior, [key]: value }));
+  const input = (label, value, onChange, options = {}) => h(
+    r,
+    "label",
+    { className: "oc-setting-field" },
+    label,
+    h(r, "input", { className: "oc-input", "aria-label": label, value: value ?? "", disabled, onChange: (event) => onChange(event.target.value), ...options })
+  );
+  const select = (label, value, values, onChange) => h(
+    r,
+    "label",
+    { className: "oc-setting-field" },
+    label,
+    h(r, "select", { className: "oc-input", "aria-label": label, value, disabled, onChange: (event) => onChange(event.target.value) }, ...values.map((entry) => h(r, "option", { key: entry, value: entry }, entry)))
+  );
+  return h(r, "div", { className: "oc-settings-grid" }, ...["planner", "executor"].map((role) => {
+    const label = role === "planner" ? "Planner\uFF08\u89C4\u5212\uFF09" : "Executor\uFF08\u6267\u884C\uFF09";
+    const key = (name) => `${role}_${name}`;
+    const protocol = config[key("protocol")] ?? "openai";
+    const reasoning2 = config[key("reasoning")] ?? {};
+    const budget = reasoning2.thinking?.budget_tokens ?? reasoning2.budget_tokens ?? reasoning2.thinkingConfig?.thinkingBudget ?? 2048;
+    const rawLevel = reasonLabel(reasoning2);
+    const level = protocol === "gemini" && rawLevel === 0 ? "none" : typeof rawLevel === "number" ? "budget" : rawLevel === "\u9ED8\u8BA4" ? "default" : rawLevel;
+    const headers = Object.entries(config[key("http_headers")] ?? {});
+    const saveHeaders = (rows) => set(key("http_headers"), Object.fromEntries(rows));
+    return h(
+      r,
+      "fieldset",
+      { className: "oc-settings-role", key: role, disabled },
+      h(r, "legend", null, label),
+      select(`${label} \u534F\u8BAE`, protocol, ["codex_cli", "openai_responses", "openai", "anthropic", "gemini"], (value) => update((prior) => ({ ...prior, [key("protocol")]: value, [key("reasoning")]: {} }))),
+      input(`${label} \u6A21\u578B`, config[key("model")], (value) => set(key("model"), value), { placeholder: "\u4F8B\u5982 gpt-6.1-sol" }),
+      select(`${label} Thinking / Reasoning`, level, protocol === "anthropic" ? ["default", "none", "budget"] : protocol === "gemini" ? ["default", "none", "low", "medium", "high", "budget"] : ["default", "none", "low", "medium", "high"], (value) => set(key("reasoning"), value === "default" ? {} : changeReasoning(protocol, reasoning2, value, budget))),
+      level === "budget" ? input(`${label} budget_tokens`, budget, (value) => set(key("reasoning"), changeReasoning(protocol, reasoning2, "budget", value)), { type: "number", min: protocol === "anthropic" ? 1024 : 0 }) : null,
+      protocol === "codex_cli" ? h(
+        r,
+        "div",
+        null,
+        input(`${label} Codex \u8DEF\u5F84`, config[key("codex_bin")] || "codex", (value) => set(key("codex_bin"), value)),
+        input(`${label} Codex \u5DE5\u4F5C\u76EE\u5F55`, config[key("codex_cwd")], (value) => set(key("codex_cwd"), value)),
+        h(r, "p", { className: "oc-muted" }, "CLI \u4F7F\u7528\u672C\u673A Codex \u51ED\u8BC1\u914D\u7F6E\uFF1B\u4EE5\u4E0B HTTP \u8BBE\u7F6E\u7528\u4E8E API \u534F\u8BAE\u3002")
+      ) : null,
+      input(`${label} Base URL`, config[key("base_url")], (value) => set(key("base_url"), value), { type: "url" }),
+      input(`${label} API Key`, config[key("api_key")], (value) => set(key("api_key"), value), { type: "password", autoComplete: "new-password", placeholder: "\u7559\u7A7A\u4FDD\u7559\u5DF2\u4FDD\u5B58\u7684\u5BC6\u94A5" }),
+      h(
+        r,
+        "div",
+        { className: "oc-setting-field" },
+        "\u81EA\u5B9A\u4E49 Header",
+        ...headers.map(([name, value], index) => h(
+          r,
+          "div",
+          { className: "oc-header-row", key: index },
+          input(`${label} Header ${index + 1} \u540D\u79F0`, name, (next) => saveHeaders(headers.map((row, at) => at === index ? [next, row[1]] : row))),
+          input(`${label} Header ${index + 1} \u503C`, value, (next) => saveHeaders(headers.map((row, at) => at === index ? [row[0], next] : row)), { type: "password", autoComplete: "off" }),
+          h(r, "button", { type: "button", className: "oc-button", disabled, onClick: () => saveHeaders(headers.filter((_, at) => at !== index)) }, "\u79FB\u9664")
+        )),
+        h(r, "button", { type: "button", className: "oc-button", disabled, onClick: () => saveHeaders([...headers, [`X-Custom-${headers.length + 1}`, ""]]) }, `${label} \u6DFB\u52A0 Header`)
+      )
+    );
+  }));
+}
+function contextCards(r, metrics) {
+  if (!metrics) return null;
+  return h(r, "div", { className: "oc-context-grid", "aria-label": "\u5B9E\u65F6\u4E0A\u4E0B\u6587" }, ...[["shared", "\u5171\u4EAB Shared"], ["planner", "Planner Local"], ["executor", "Executor Local"]].map(([role, label]) => {
+    const item = metrics[role] ?? {};
+    const ratio = role === "executor" ? item.windowRatio ?? item.ratio ?? 0 : item.ratio ?? 0;
+    return h(
+      r,
+      "section",
+      { className: "oc-context-card", key: role },
+      h(r, "strong", null, label),
+      h(r, "div", { className: "oc-code" }, `${item.characters ?? 0} \u5B57\u7B26 \xB7 \u2248${item.estimatedTokens ?? 0} Token`),
+      h(r, "div", { className: "oc-muted" }, item.actualTokens == null ? "\u5B9E\u6D4B\u8F93\u5165\uFF1A\u6682\u65E0" : `\u6700\u8FD1\u8BF7\u6C42\u5B9E\u6D4B\u8F93\u5165\uFF1A${item.actualTokens} Token`),
+      h(r, "progress", { value: Math.min(ratio, 1), max: 1, "aria-label": `${label} \u4E0A\u4E0B\u6587\u9608\u503C`, title: "\u76D1\u63A7/\u526A\u679D\u9608\u503C\uFF0C\u975E\u6A21\u578B\u4E0A\u4E0B\u6587\u4E0A\u9650" }),
+      h(r, "div", { className: "oc-muted" }, `${(ratio * 100).toFixed(1)}% / ${role === "executor" ? item.windowLimitCharacters ?? item.limitCharacters ?? 4e4 : item.limitCharacters ?? 4e4} \u5B57\u7B26\u76D1\u63A7\u9608\u503C`),
+      role === "executor" ? h(r, "div", { className: "oc-muted" }, `\u5C40\u90E8\u7A97\u53E3 ${item.windowCharacters ?? item.characters ?? 0} \u5B57\u7B26 \xB7 \u5DF2\u526A\u679D ${item.pruneCount ?? 0} \u6B21`) : null
+    );
+  }));
+}
+
 // src/ui/panel.js
-var h = (react, type, props, ...children) => react.createElement(type, props, ...children);
+var h2 = (react, type, props, ...children) => react.createElement(type, props, ...children);
 var PHASE_LABELS = {
   idle: "IDLE",
   planning: "PLANNING",
@@ -75,6 +172,7 @@ function createPanel(ctx, createController) {
     const [controllerError, setControllerError] = react.useState("");
     const [ready, setReady] = react.useState(false);
     const [configText, setConfigText] = react.useState(CONFIG_EXAMPLE);
+    const [settings, setSettings] = react.useState(null);
     const [configStatus, setConfigStatus] = react.useState("");
     const [configBusy, setConfigBusy] = react.useState(false);
     const [configReady, setConfigReady] = react.useState(false);
@@ -95,6 +193,7 @@ function createPanel(ctx, createController) {
       setLocalActivity([]);
       setControllerError("");
       setConfigText(CONFIG_EXAMPLE);
+      setSettings(null);
       setConfigStatus("");
       setConfigBusy(false);
       setConfigReady(false);
@@ -160,6 +259,24 @@ function createPanel(ctx, createController) {
         else if (engine && typeof engine.cancel === "function") engine.cancel();
       };
     }, [workspacePath]);
+    const providerSignature = JSON.stringify(state.providers ?? {});
+    react.useEffect(() => {
+      const controller = controllerRef.current;
+      let alive = true;
+      if (!configReady || typeof controller?.exportConfig !== "function") return;
+      Promise.resolve(controller.exportConfig()).then((value) => {
+        if (!alive || controllerRef.current !== controller) return;
+        const parsed = typeof value === "string" ? JSON.parse(value) : value;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TypeError("\u914D\u7F6E\u5FC5\u987B\u4E3A\u5BF9\u8C61\u3002");
+        setSettings(parsed);
+        setConfigText(JSON.stringify(parsed, null, 2));
+      }).catch((error) => {
+        if (alive && controllerRef.current === controller) setConfigStatus(`\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25\uFF1A${configErrorText(error, "")}`);
+      });
+      return () => {
+        alive = false;
+      };
+    }, [configReady, providerSignature, state.configRevision, workspacePath]);
     const phase = String(state.uiPhase ?? PHASE_LABELS[state.phase] ?? "IDLE").toUpperCase();
     const artifact = state.artifact;
     const steps = Array.isArray(artifact?.steps) ? artifact.steps : [];
@@ -242,7 +359,7 @@ function createPanel(ctx, createController) {
         setControllerError(errorText(error));
       }
     };
-    const transferConfig = async (direction) => {
+    const transferConfig = async (direction, source = configText) => {
       const controller = controllerRef.current;
       const method = direction === "import" ? "importConfig" : "exportConfig";
       if (!controller) return;
@@ -256,7 +373,7 @@ function createPanel(ctx, createController) {
       }
       if (direction === "import") {
         try {
-          const parsed = JSON.parse(configText);
+          const parsed = JSON.parse(source);
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TypeError("object required");
         } catch {
           setConfigStatus("JSON \u683C\u5F0F\u65E0\u6548\uFF1A\u914D\u7F6E\u5FC5\u987B\u662F JSON \u5BF9\u8C61\uFF0C\u8BF7\u68C0\u67E5\u7F16\u8F91\u5668\u6587\u672C\u3002");
@@ -269,15 +386,18 @@ function createPanel(ctx, createController) {
       setConfigBusy(true);
       setConfigStatus("");
       try {
-        const result = direction === "import" ? await controller.importConfig(configText) : await controller.exportConfig();
+        const result = direction === "import" ? await controller.importConfig(source) : await controller.exportConfig();
         if (!isCurrent()) return;
         if (direction === "export") {
           const exported = typeof result === "string" ? JSON.parse(result) : result;
           if (!exported || typeof exported !== "object" || Array.isArray(exported)) throw new TypeError("exportConfig() must return a JSON object or its JSON text.");
           setConfigText(JSON.stringify(exported, null, 2));
+          setSettings(exported);
         }
         setConfigStatus(direction === "import" ? "\u914D\u7F6E\u5DF2\u5BFC\u5165\u3002" : "\u5F53\u524D\u914D\u7F6E\u5DF2\u8F7D\u5165\u7F16\u8F91\u5668\u3002");
         if (direction === "import") {
+          setSettings(JSON.parse(source));
+          setConfigText(source);
           setConfigReady(true);
           setControllerError("");
           if (typeof currentEngine?.snapshot === "function") {
@@ -287,28 +407,28 @@ function createPanel(ctx, createController) {
         }
       } catch (error) {
         if (isCurrent()) {
-          setConfigStatus(`\u914D\u7F6E${direction === "import" ? "\u5BFC\u5165" : "\u8BFB\u53D6"}\u5931\u8D25\uFF1A${configErrorText(error, configText)}`);
+          setConfigStatus(`\u914D\u7F6E${direction === "import" ? "\u5BFC\u5165" : "\u8BFB\u53D6"}\u5931\u8D25\uFF1A${configErrorText(error, source)}`);
         }
       } finally {
         if (mounted.current && controllerRef.current === controller) setConfigBusy(false);
       }
     };
-    return h(
+    return h2(
       react,
       "div",
       { className: "oc-root" },
-      h(
+      h2(
         react,
         "header",
         { className: "oc-head" },
-        h(
+        h2(
           react,
           "div",
           null,
-          h(react, "div", { className: "oc-title" }, "OC Orchestrator"),
-          h(react, "div", { className: "oc-phase", role: "status", "aria-live": "polite" }, phase)
+          h2(react, "div", { className: "oc-title" }, "OC Orchestrator"),
+          h2(react, "div", { className: "oc-phase", role: "status", "aria-live": "polite" }, phase)
         ),
-        h(
+        h2(
           react,
           "div",
           { className: "oc-phase", title: state.activeModel ?? "" },
@@ -316,50 +436,54 @@ function createPanel(ctx, createController) {
           state.activeModel ?? "\u7B49\u5F85\u4EFB\u52A1"
         )
       ),
-      h(react, "div", { className: "oc-muted", style: { overflowWrap: "anywhere" } }, workspacePath || "\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A"),
-      h(
+      h2(react, "div", { className: "oc-muted", style: { overflowWrap: "anywhere" } }, workspacePath || "\u8BF7\u9009\u62E9\u5DE5\u4F5C\u533A"),
+      h2(
         react,
         "div",
         { className: "oc-actions", role: "group", "aria-label": "\u89D2\u8272\u6A21\u578B\u914D\u7F6E" },
         ...["planner", "executor"].map((role) => {
           const provider = state.providers?.[role];
+          const model = provider?.model || settings?.[`${role}_model`];
+          const protocol = provider?.protocol || settings?.[`${role}_protocol`];
+          const reasoning2 = provider?.reasoning ?? settings?.[`${role}_reasoning`];
           const label = role === "planner" ? "Planner" : "Executor";
-          return h(
+          return h2(
             react,
             "span",
             {
               className: "oc-code",
               key: role,
-              title: `${label} \xB7 ${provider?.protocol ?? "\u672A\u914D\u7F6E"} \xB7 ${provider?.model || "\u672A\u9009\u62E9\u6A21\u578B"}`
+              title: `${label}: ${model || (configReady ? "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u586B\u5199\u6A21\u578B" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")} [${reasonLabel(reasoning2)}] \xB7 ${protocol ?? "\u672A\u914D\u7F6E"}`
             },
-            `${label} \xB7 ${provider?.protocol ?? "\u672A\u914D\u7F6E"} \xB7 ${provider?.model || "\u672A\u9009\u62E9\u6A21\u578B"}`
+            `${label}: ${model || (configReady ? "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u586B\u5199\u6A21\u578B" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")} [${reasonLabel(reasoning2)}] \xB7 ${protocol ?? "\u672A\u914D\u7F6E"}`
           );
         })
       ),
-      h(
+      contextCards(react, state.contextMetrics),
+      h2(
         react,
         "div",
         { className: "oc-actions", role: "group", "aria-label": "\u8BA1\u5212\u5BA1\u6279\u6A21\u5F0F" },
-        h(react, "span", null, "\u8BA1\u5212\u5BA1\u6279"),
-        ...configReady ? ["auto", "review"].map((mode) => h(react, "button", {
+        h2(react, "span", null, "\u8BA1\u5212\u5BA1\u6279"),
+        ...configReady ? ["auto", "review"].map((mode) => h2(react, "button", {
           key: mode,
           className: "oc-button",
           type: "button",
           "aria-pressed": approvalMode === mode,
           disabled: !ready || modeBusy || !configReady,
           onClick: () => changeMode(mode)
-        }, mode === "review" ? "Review" : "Auto")) : [h(react, "span", { className: "oc-muted", role: "status" }, ready ? "\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")]
+        }, mode === "review" ? "Review" : "Auto")) : [h2(react, "span", { className: "oc-muted", role: "status" }, ready ? "\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25" : "\u8BFB\u53D6\u914D\u7F6E\u4E2D\u2026")]
       ),
-      h(
+      h2(
         react,
         "form",
         { className: "oc-form", onSubmit: submit },
-        h(
+        h2(
           react,
           "label",
           null,
           "\u4EFB\u52A1\u6216\u63D2\u8BDD",
-          h(react, "textarea", {
+          h2(react, "textarea", {
             className: "oc-textarea",
             value: input,
             onChange: (event) => setInput(event.target.value),
@@ -370,34 +494,34 @@ function createPanel(ctx, createController) {
             "aria-label": running ? "\u5411 Planner \u53D1\u9001\u63D2\u8BDD" : "\u8F93\u5165\u4EFB\u52A1"
           })
         ),
-        h(
+        h2(
           react,
           "div",
           { className: "oc-actions" },
-          h(react, "button", {
+          h2(react, "button", {
             className: "oc-button oc-button-primary",
             type: "submit",
             disabled: !input.trim() || !ready || !configReady
           }, running ? "\u63D2\u8BDD\u5E76\u5BA1\u6838" : "\u53D1\u9001\u7ED9 Planner"),
-          running || activeApproval || planApproval ? h(react, "button", {
+          running || activeApproval || planApproval ? h2(react, "button", {
             className: "oc-button oc-button-danger",
             type: "button",
             onClick: cancel
           }, "\u53D6\u6D88\u6267\u884C") : null
         )
       ),
-      planApproval ? h(
+      planApproval ? h2(
         react,
         "section",
         { className: "oc-approval", "aria-live": "assertive" },
-        h(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u8BA1\u5212\u5BA1\u6279"),
-        h(react, "div", { className: "oc-code" }, `Implementation Plan \xB7 r${planApproval.revision} \xB7 ${planApproval.artifactId}`),
-        h(
+        h2(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u8BA1\u5212\u5BA1\u6279"),
+        h2(react, "div", { className: "oc-code" }, `Implementation Plan \xB7 r${planApproval.revision} \xB7 ${planApproval.artifactId}`),
+        h2(
           react,
           "label",
           null,
           "\u4FEE\u6539\u610F\u89C1",
-          h(react, "textarea", {
+          h2(react, "textarea", {
             className: "oc-textarea",
             "aria-label": "\u8BA1\u5212\u4FEE\u6539\u610F\u89C1",
             value: feedback,
@@ -405,59 +529,74 @@ function createPanel(ctx, createController) {
             placeholder: "\u63CF\u8FF0\u9700\u8981 Planner \u8C03\u6574\u7684\u5185\u5BB9"
           })
         ),
-        h(
+        h2(
           react,
           "div",
           { className: "oc-actions" },
-          h(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approvePlan(true) }, "\u6279\u51C6\u6267\u884C"),
-          h(react, "button", { className: "oc-button", type: "button", onClick: () => approvePlan(false) }, "\u6253\u56DE\u4FEE\u6539")
+          h2(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approvePlan(true) }, "\u6279\u51C6\u6267\u884C"),
+          h2(react, "button", { className: "oc-button", type: "button", onClick: () => approvePlan(false) }, "\u6253\u56DE\u4FEE\u6539")
         )
       ) : null,
-      activeApproval ? h(
+      activeApproval ? h2(
         react,
         "section",
         { className: "oc-approval", "aria-live": "assertive" },
-        h(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u64CD\u4F5C\u5BA1\u6279"),
-        h(react, "div", null, activeApproval.name ?? "\u5DE5\u5177\u64CD\u4F5C"),
-        activeApproval.input ? h(react, "pre", { className: "oc-code", style: { maxHeight: 180, overflow: "auto" } }, JSON.stringify(activeApproval.input, null, 2)) : null,
-        h(
+        h2(react, "div", { className: "oc-section-title" }, "\u7B49\u5F85\u64CD\u4F5C\u5BA1\u6279"),
+        h2(react, "div", null, activeApproval.name ?? "\u5DE5\u5177\u64CD\u4F5C"),
+        activeApproval.input ? h2(react, "pre", { className: "oc-code", style: { maxHeight: 180, overflow: "auto" } }, JSON.stringify(activeApproval.input, null, 2)) : null,
+        h2(
           react,
           "div",
           { className: "oc-actions" },
-          h(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approve(true) }, "\u6279\u51C6"),
-          h(react, "button", { className: "oc-button", type: "button", onClick: () => approve(false) }, "\u62D2\u7EDD")
+          h2(react, "button", { className: "oc-button oc-button-primary", type: "button", onClick: () => approve(true) }, "\u6279\u51C6"),
+          h2(react, "button", { className: "oc-button", type: "button", onClick: () => approve(false) }, "\u62D2\u7EDD")
         )
       ) : null,
-      h(
+      h2(
         react,
         "div",
         { className: "oc-scroll" },
-        h(
+        h2(
           react,
           "section",
           { className: "oc-section", "aria-label": "Token \u7528\u91CF" },
-          h(react, "div", { className: "oc-section-title" }, "Token \u7528\u91CF"),
-          h(
+          h2(react, "div", { className: "oc-section-title" }, "Token \u7528\u91CF"),
+          h2(
             react,
             "table",
             { className: "oc-code", style: { width: "100%" } },
-            h(react, "thead", null, h(react, "tr", null, ...["\u89D2\u8272", "\u8F93\u5165", "\u8F93\u51FA", "\u603B\u8BA1"].map((label) => h(react, "th", { key: label, scope: "col" }, label)))),
-            h(react, "tbody", null, ...["planner", "executor"].map((role) => h(
+            h2(react, "thead", null, h2(react, "tr", null, ...["\u89D2\u8272", "\u8F93\u5165", "\u8F93\u51FA", "\u603B\u8BA1", "\u7F13\u5B58\u8F93\u5165 / \u5360\u6BD4"].map((label) => h2(react, "th", { key: label, scope: "col" }, label)))),
+            h2(react, "tbody", null, ...["planner", "executor"].map((role) => h2(
               react,
               "tr",
               { key: role },
-              h(react, "th", { scope: "row" }, role === "planner" ? "Planner" : "Executor"),
-              ...["input_tokens", "output_tokens", "total_tokens"].map((field) => h(react, "td", { key: field }, state.usage?.[role]?.[field] ?? 0))
+              h2(react, "th", { scope: "row" }, role === "planner" ? "Planner" : "Executor"),
+              ...["input_tokens", "output_tokens", "total_tokens"].map((field) => h2(react, "td", { key: field }, state.usage?.[role]?.[field] ?? 0)),
+              h2(react, "td", null, `${state.usage?.[role]?.cached_input_tokens ?? 0} / ${state.usage?.[role]?.input_tokens ? ((state.usage[role].cached_input_tokens ?? 0) * 100 / state.usage[role].input_tokens).toFixed(1) : "0.0"}%`)
             )))
           )
         ),
-        h(
+        h2(
+          react,
+          "section",
+          { className: "oc-section", "aria-label": "\u53EF\u89C6\u5316\u8BBE\u7F6E" },
+          h2(react, "div", { className: "oc-section-title" }, "\u6A21\u578B\u4E0E\u8FDE\u63A5\u8BBE\u7F6E"),
+          settings ? SettingsFields(react, settings, setSettings, configBusy || running) : h2(react, "p", { className: "oc-muted" }, "\u6B63\u5728\u8BFB\u53D6\u5DF2\u4FDD\u5B58\u914D\u7F6E\u2026"),
+          h2(react, "button", {
+            className: "oc-button oc-button-primary",
+            type: "button",
+            disabled: !settings || !ready || configBusy || running,
+            onClick: () => transferConfig("import", JSON.stringify(settings))
+          }, "\u4FDD\u5B58\u8BBE\u7F6E"),
+          configStatus ? h2(react, "div", { role: "status", className: "oc-code" }, configStatus) : null
+        ),
+        h2(
           react,
           "details",
           { className: "oc-section" },
-          h(react, "summary", { className: "oc-section-title" }, "JSON \u914D\u7F6E \xB7 config.json"),
-          h(react, "p", { className: "oc-muted" }, "Planner / Executor \u53EF\u72EC\u7ACB\u914D\u7F6E protocol\uFF08openai\u3001openai_responses\u3001anthropic\u3001gemini\u3001codex_cli\uFF09\u3001base_url\u3001api_key\u3001model\u3001reasoning \u548C http_headers\u3002codex_cli \u4F7F\u7528\u672C\u673A Codex CLI\uFF1Bcodex_bin \u9ED8\u8BA4 codex\uFF0Ccodex_cwd \u7559\u7A7A\u65F6\u4F7F\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\u3002Planner \u5F3A\u5236 read-only\uFF0CExecutor \u4F7F\u7528 workspace-write\u3002HTTP \u81EA\u5B9A\u4E49 Header \u6309\u89D2\u8272\u9694\u79BB\uFF1BAPI Key \u4E0D\u4F1A\u5199\u5165\u6D3B\u52A8\u65E5\u5FD7\u3002"),
-          h(react, "textarea", {
+          h2(react, "summary", { className: "oc-section-title" }, "\u9AD8\u7EA7 JSON \u7F16\u8F91"),
+          h2(react, "p", { className: "oc-muted" }, "Planner / Executor \u53EF\u72EC\u7ACB\u914D\u7F6E protocol\uFF08openai\u3001openai_responses\u3001anthropic\u3001gemini\u3001codex_cli\uFF09\u3001base_url\u3001api_key\u3001model\u3001reasoning \u548C http_headers\u3002codex_cli \u4F7F\u7528\u672C\u673A Codex CLI\uFF1Bcodex_bin \u9ED8\u8BA4 codex\uFF0Ccodex_cwd \u7559\u7A7A\u65F6\u4F7F\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\u3002Planner \u5F3A\u5236 read-only\uFF0CExecutor \u4F7F\u7528 workspace-write\u3002HTTP \u81EA\u5B9A\u4E49 Header \u6309\u89D2\u8272\u9694\u79BB\uFF1BAPI Key \u4E0D\u4F1A\u5199\u5165\u6D3B\u52A8\u65E5\u5FD7\u3002"),
+          h2(react, "textarea", {
             className: "oc-textarea oc-code",
             value: configText,
             onChange: (event) => setConfigText(event.target.value),
@@ -467,116 +606,189 @@ function createPanel(ctx, createController) {
             rows: 16,
             disabled: configBusy
           }),
-          h(
+          h2(
             react,
             "div",
             { className: "oc-actions" },
-            h(react, "button", { className: "oc-button", type: "button", disabled: !ready || configBusy, onClick: () => transferConfig("export") }, "\u8BFB\u53D6\u5F53\u524D\u914D\u7F6E"),
-            h(react, "button", { className: "oc-button oc-button-primary", type: "button", disabled: !ready || configBusy || running, onClick: () => transferConfig("import") }, "\u5BFC\u5165 JSON \u914D\u7F6E")
+            h2(react, "button", { className: "oc-button", type: "button", disabled: !ready || configBusy, onClick: () => transferConfig("export") }, "\u8BFB\u53D6\u5F53\u524D\u914D\u7F6E"),
+            h2(react, "button", { className: "oc-button oc-button-primary", type: "button", disabled: !ready || configBusy || running, onClick: () => transferConfig("import") }, "\u5BFC\u5165 JSON \u914D\u7F6E")
           ),
-          configStatus ? h(react, "div", { role: "status", className: "oc-code" }, configStatus) : null
+          configStatus ? h2(react, "div", { role: "status", className: "oc-code" }, configStatus) : null
         ),
-        controllerError ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, controllerError) : null,
-        state.error ? h(react, "section", { className: "oc-section oc-error", role: "alert" }, errorText(state.error)) : null,
-        state.incident ? h(
+        controllerError ? h2(react, "section", { className: "oc-section oc-error", role: "alert" }, controllerError) : null,
+        state.error ? h2(react, "section", { className: "oc-section oc-error", role: "alert" }, errorText(state.error)) : null,
+        state.incident ? h2(
           react,
           "section",
           { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "\u4EA4\u63A5 / \u5F02\u5E38\u6458\u8981"),
-          h(react, "div", { className: "oc-code" }, state.incident.summary ?? state.incident.reason ?? "Planner \u6B63\u5728\u5BA1\u67E5")
+          h2(react, "div", { className: "oc-section-title" }, "\u4EA4\u63A5 / \u5F02\u5E38\u6458\u8981"),
+          h2(react, "div", { className: "oc-code" }, state.incident.summary ?? state.incident.reason ?? "Planner \u6B63\u5728\u5BA1\u67E5")
         ) : null,
-        state.answer ? h(
+        state.answer ? h2(
           react,
           "section",
           { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "Planner \u56DE\u590D"),
-          h(react, "div", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, state.answer)
+          h2(react, "div", { className: "oc-section-title" }, "Planner \u56DE\u590D"),
+          h2(react, "div", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, state.answer)
         ) : null,
-        artifact ? h(
+        artifact ? h2(
           react,
           "section",
           { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, `Implementation Plan \xB7 r${artifact.revision ?? 1}`),
-          h(react, "div", { className: "oc-muted", role: "status" }, `${completed}/${steps.length} \u6B65\u5B8C\u6210 \xB7 ${progress}%`),
-          h(react, "progress", { value: completed, max: Math.max(steps.length, 1), "aria-label": "\u8BA1\u5212\u5B8C\u6210\u8FDB\u5EA6", style: { width: "100%" } }),
-          h(react, "div", { className: "oc-plan-list" }, ...steps.map((step) => h(
+          h2(react, "div", { className: "oc-section-title" }, `Implementation Plan \xB7 r${artifact.revision ?? 1}`),
+          h2(react, "div", { className: "oc-muted", role: "status" }, `${completed}/${steps.length} \u6B65\u5B8C\u6210 \xB7 ${progress}%`),
+          h2(react, "progress", { value: completed, max: Math.max(steps.length, 1), "aria-label": "\u8BA1\u5212\u5B8C\u6210\u8FDB\u5EA6", style: { width: "100%" } }),
+          h2(react, "div", { className: "oc-plan-list" }, ...steps.map((step) => h2(
             react,
             "div",
             { className: "oc-row", key: step.id },
-            h(react, "span", { className: "oc-mark", "aria-label": step.status }, statusMark(step.status)),
-            h(
+            h2(react, "span", { className: "oc-mark", "aria-label": step.status }, statusMark(step.status)),
+            h2(
               react,
               "div",
               null,
-              h(react, "div", null, step.title ?? step.name ?? step.id),
-              step.description || step.details ? h(react, "div", { className: "oc-muted" }, step.description ?? step.details) : null,
-              Array.isArray(step.verificationCommands ?? step.verification) && (step.verificationCommands ?? step.verification).length ? h(react, "div", { className: "oc-code" }, (step.verificationCommands ?? step.verification).join("\n")) : null
+              h2(react, "div", null, step.title ?? step.name ?? step.id),
+              step.description || step.details ? h2(react, "div", { className: "oc-muted" }, step.description ?? step.details) : null,
+              Array.isArray(step.verificationCommands ?? step.verification) && (step.verificationCommands ?? step.verification).length ? h2(react, "div", { className: "oc-code" }, (step.verificationCommands ?? step.verification).join("\n")) : null
             )
           ))),
-          h(
+          h2(
             react,
             "div",
             { className: "oc-section" },
-            h(react, "div", { className: "oc-section-title" }, "\u9A8C\u6536\u547D\u4EE4"),
-            h(react, "div", { className: "oc-code" }, (artifact.verificationCommands ?? artifact.verification_commands ?? artifact.verification ?? []).join("\n") || "\u6682\u65E0")
+            h2(react, "div", { className: "oc-section-title" }, "\u9A8C\u6536\u547D\u4EE4"),
+            h2(react, "div", { className: "oc-code" }, (artifact.verificationCommands ?? artifact.verification_commands ?? artifact.verification ?? []).join("\n") || "\u6682\u65E0")
           ),
-          h(
+          h2(
             react,
             "div",
             { className: "oc-section" },
-            h(react, "div", { className: "oc-section-title" }, "\u91CD\u89C4\u5212\u6761\u4EF6"),
-            h(react, "ul", null, ...(artifact.replanTriggers ?? artifact.replan_triggers ?? []).map((trigger, index) => h(react, "li", { key: `${index}-${trigger}` }, trigger)))
+            h2(react, "div", { className: "oc-section-title" }, "\u91CD\u89C4\u5212\u6761\u4EF6"),
+            h2(react, "ul", null, ...(artifact.replanTriggers ?? artifact.replan_triggers ?? []).map((trigger, index) => h2(react, "li", { key: `${index}-${trigger}` }, trigger)))
           )
         ) : null,
-        Array.isArray(state.checks) && state.checks.length ? h(
+        Array.isArray(state.checks) && state.checks.length ? h2(
           react,
           "section",
           { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "\u9A8C\u8BC1\u7ED3\u679C"),
-          h(react, "div", { className: "oc-plan-list" }, ...state.checks.map((check, index) => h(
+          h2(react, "div", { className: "oc-section-title" }, "\u9A8C\u8BC1\u7ED3\u679C"),
+          h2(react, "div", { className: "oc-plan-list" }, ...state.checks.map((check, index) => h2(
             react,
             "div",
             { className: "oc-row", key: `${check.command}-${index}` },
-            h(react, "span", { className: check.status === "passed" ? "oc-mark" : "oc-error" }, check.status === "passed" ? "\u2713" : check.status),
-            h(
+            h2(react, "span", { className: check.status === "passed" ? "oc-mark" : "oc-error" }, check.status === "passed" ? "\u2713" : check.status),
+            h2(
               react,
               "div",
               null,
-              h(react, "div", { className: "oc-code" }, check.command),
-              check.latest ? h(react, "div", { className: "oc-muted" }, check.latest) : null
+              h2(react, "div", { className: "oc-code" }, check.command),
+              check.latest ? h2(react, "div", { className: "oc-muted" }, check.latest) : null
             )
           )))
         ) : null,
-        h(
+        h2(
           react,
           "section",
           { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "Git diff \xB7 ", state.diffSummary ?? "\u5C1A\u672A\u91C7\u96C6"),
-          state.diff ? h(
+          h2(react, "div", { className: "oc-section-title" }, "Git diff \xB7 ", state.diffSummary ?? "\u5C1A\u672A\u91C7\u96C6"),
+          state.diff ? h2(
             react,
             "details",
             null,
-            h(react, "summary", null, "\u67E5\u770B diff"),
-            h(react, "pre", { className: "oc-code oc-diff" }, state.diff)
-          ) : h(react, "div", { className: "oc-muted" }, "\u6267\u884C\u5668\u8C03\u7528 git_diff \u540E\u5C06\u5728\u8FD9\u91CC\u663E\u793A\u53D8\u66F4\u3002")
+            h2(react, "summary", null, "\u67E5\u770B diff"),
+            h2(react, "pre", { className: "oc-code oc-diff" }, state.diff)
+          ) : h2(react, "div", { className: "oc-muted" }, "\u6267\u884C\u5668\u8C03\u7528 git_diff \u540E\u5C06\u5728\u8FD9\u91CC\u663E\u793A\u53D8\u66F4\u3002")
         ),
-        h(
+        h2(
           react,
           "section",
           { className: "oc-section" },
-          h(react, "div", { className: "oc-section-title" }, "\u6D3B\u52A8"),
-          recent.length ? h(react, "div", { className: "oc-activity-list", "aria-live": "polite" }, ...recent.map((item, index) => h(
+          h2(react, "div", { className: "oc-section-title" }, "\u6D3B\u52A8"),
+          recent.length ? h2(react, "div", { className: "oc-activity-list", "aria-live": "polite" }, ...recent.map((item, index) => h2(
             react,
             "div",
             { className: "oc-row", key: `${item.at ?? index}-${index}` },
-            h(react, "span", { className: "oc-mark" }, "\xB7"),
-            h(react, "div", null, item.message ?? String(item))
-          ))) : h(react, "div", { className: "oc-muted" }, "\u6682\u65E0\u6D3B\u52A8")
+            h2(react, "span", { className: "oc-mark" }, "\xB7"),
+            h2(react, "div", null, item.message ?? String(item))
+          ))) : h2(react, "div", { className: "oc-muted" }, "\u6682\u65E0\u6D3B\u52A8")
         )
       )
     );
   }
   return Panel;
+}
+
+// src/plugin/shared-settings.js
+var script = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+try {
+  $path = $env:OC_SETTINGS_PATH
+  if (-not $path) { $path = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.oc-orchestrator/settings.json' }
+  $parent = Split-Path -Parent $path
+  if ($env:OC_SETTINGS_ACTION -eq 'read') {
+    if (Test-Path -LiteralPath $path) { [Console]::Write([IO.File]::ReadAllText($path)) } else { [Console]::Write('null') }
+  } else {
+    $payload = $env:OC_SETTINGS_PAYLOAD
+    for ($i = 1; $i -lt [int]$env:OC_SETTINGS_PARTS; $i++) { $payload += [Environment]::GetEnvironmentVariable('OC_SETTINGS_PAYLOAD_' + $i) }
+    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload))
+    $null = ConvertFrom-Json $text
+    $null = [IO.Directory]::CreateDirectory($parent)
+    $lockPath = $path + '.lock'
+    $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    $temp = $path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+      [IO.File]::WriteAllText($temp, $text, (New-Object Text.UTF8Encoding($false)))
+      if (Test-Path -LiteralPath $path) { $backup = $path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'; [IO.File]::Replace($temp, $path, $backup); [IO.File]::Delete($backup) } else { [IO.File]::Move($temp, $path) }
+    } finally {
+      if (Test-Path -LiteralPath $temp) { [IO.File]::Delete($temp) }
+      $lock.Dispose()
+      [IO.File]::Delete($lockPath)
+    }
+    [Console]::Write('true')
+  }
+} catch { [Console]::Error.Write('Shared settings operation failed: ' + $_.Exception.GetType().Name); exit 1 }
+`;
+function encode(text, utf16 = false) {
+  const bytes = utf16 ? new Uint8Array(text.length * 2) : new TextEncoder().encode(text);
+  if (utf16) for (let i = 0; i < text.length; i++) {
+    bytes[i * 2] = text.charCodeAt(i) & 255;
+    bytes[i * 2 + 1] = text.charCodeAt(i) >>> 8;
+  }
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+var encodedScript = encode(script, true);
+function createSharedSettings(ctx) {
+  async function invoke(action, config) {
+    const env = { OC_SETTINGS_ACTION: action };
+    if (config) {
+      const payload = encode(JSON.stringify(config));
+      const parts = payload.match(/.{1,16000}/g) ?? [""];
+      env.OC_SETTINGS_PARTS = String(parts.length);
+      parts.forEach((part, i) => {
+        env[i ? "OC_SETTINGS_PAYLOAD_" + i : "OC_SETTINGS_PAYLOAD"] = part;
+      });
+    }
+    const result = await ctx.bridge.invoke("plugin_exec_run", {
+      bin: "powershell.exe",
+      args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript],
+      env,
+      timeoutMs: 15e3
+    });
+    if (!result || result.code !== 0) throw new Error("\u5171\u4EAB\u914D\u7F6E\u8BFB\u5199\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7528\u6237\u76EE\u5F55\u6743\u9650\u6216\u662F\u5426\u6709\u53E6\u4E00\u5B9E\u4F8B\u6B63\u5728\u4FDD\u5B58\u3002");
+    let value;
+    try {
+      value = JSON.parse(result.stdout.replace(/^\uFEFF/, ""));
+    } catch {
+      throw new Error("\u5171\u4EAB\u914D\u7F6E\u6587\u4EF6\u5185\u5BB9\u635F\u574F\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u3002");
+    }
+    if (action === "read" && value !== null && (typeof value !== "object" || Array.isArray(value))) throw new Error("\u5171\u4EAB\u914D\u7F6E\u5FC5\u987B\u662F JSON object\u3002");
+    return value;
+  }
+  return { read: () => invoke("read"), write: (config) => invoke("write", config) };
 }
 
 // src/artifacts/index.js
@@ -1043,6 +1255,8 @@ var OrchestratorEngine = class {
     this.emission = 0;
     this.stage = 0;
     this.toolTail = Promise.resolve();
+    this.contextFrames = { planner: null, executor: null };
+    this.contextPruneCount = 0;
     this.state = {
       phase: "idle",
       uiPhase: null,
@@ -1078,6 +1292,7 @@ var OrchestratorEngine = class {
     if (typeof onState === "function") this.listeners.add(onState);
   }
   snapshot() {
+    this._refreshContextMetrics();
     return clone(this.state);
   }
   subscribe(callback) {
@@ -1091,6 +1306,10 @@ var OrchestratorEngine = class {
     const prior = this.state;
     const interrupted = ["planning", "executing", "escalated", "awaiting_plan_approval", "paused"].includes(prior.phase) && Boolean(prior.request);
     const handoff = interrupted ? this._compactHandoff("User interruption") : null;
+    if (!interrupted) {
+      this.contextFrames = { planner: null, executor: null };
+      this.contextPruneCount = 0;
+    }
     this._invalidateActiveRun();
     const generation = this.generation;
     this.activeController = new AbortController();
@@ -1325,6 +1544,7 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
     const definitions2 = this._planningDefinitions();
     const system = this._plannerPrompt(mode);
     const messages = [{ role: "user", content: this._plannerInput(runtime, mode, incident) }];
+    this._trackContext("planner", system, messages, definitions2);
     let toolRound = 0;
     while (this._isCurrent(runtime.generation)) {
       this._claimRound(runtime);
@@ -1340,6 +1560,8 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
           cause: error?.name ?? "Error"
         });
       }
+      this._assertCurrent(runtime.generation);
+      this._recordContextUsage("planner", result);
       this._assertCurrent(runtime.generation);
       const calls = responseToolCalls(result);
       const text = responseText(result);
@@ -1383,6 +1605,7 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
     const definitions2 = this._executorDefinitions();
     const system = this._executorPrompt();
     const messages = [{ role: "user", content: this._executorInput(runtime) }];
+    this._trackContext("executor", system, messages, definitions2);
     let stageCalls = 0;
     let stageRounds = 0;
     while (this._isCurrent(runtime.generation)) {
@@ -1400,6 +1623,8 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
           incident: this._makeIncident("executor_api_error", `Executor API request failed: ${safeSummary(error?.message ?? error, 1e3)}`, runtime)
         };
       }
+      this._assertCurrent(runtime.generation);
+      this._recordContextUsage("executor", result);
       this._assertCurrent(runtime.generation);
       let calls;
       try {
@@ -1526,6 +1751,8 @@ Planner must return a repair plan or explicit checkpoint continuation, not finis
       stageRounds += 1;
       if (stageCalls >= this.reviewInterval || stageRounds >= this.reviewInterval || JSON.stringify(messages).length > MAX_CONTEXT) {
         this.state = { ...this.state, handoff: buildHandoff(this.state, "context_compaction") };
+        this.contextPruneCount += 1;
+        this._trackContext("executor", system, [{ role: "user", content: this._executorInput(runtime) }], definitions2, false);
         this._activity("Executor batch finished; logs compacted for periodic Planner review.");
         this._emit();
         return { type: "checkpoint" };
@@ -2110,6 +2337,68 @@ ${this._compactHandoff("Executor resume")}` : ""
         diagnostics: [...this.state.diagnostics, ...failures.map((message) => ({ at: (/* @__PURE__ */ new Date()).toISOString(), source: "state_listener", message }))].slice(-20)
       };
     }
+  }
+  // Track the exact canonical request passed to the adapter, never expose its text.
+  // Provider-specific wire framing and native CLI internal turns are not visible here.
+  _trackContext(role, system, messages, tools, emit = true) {
+    this.contextFrames[role] = { system, messages, tools, actualTokens: null, actualRequest: null };
+    if (emit) this._emit();
+  }
+  _recordContextUsage(role, result) {
+    const frame = this.contextFrames[role];
+    const tokens = result?.usage?.input_tokens;
+    if (frame && Number.isSafeInteger(tokens) && tokens >= 0) {
+      frame.actualTokens = tokens;
+      frame.actualRequest = JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools });
+    }
+    this._emit();
+  }
+  _refreshContextMetrics() {
+    const measure = (characters, extra = {}) => ({
+      characters,
+      estimatedTokens: Math.ceil(characters / 4),
+      actualTokens: null,
+      actualTokenScope: null,
+      limitCharacters: MAX_CONTEXT,
+      ratio: characters / MAX_CONTEXT,
+      pruneCount: 0,
+      ...extra
+    });
+    const local = (role) => {
+      const frame = this.contextFrames[role];
+      if (!frame) return measure(0, role === "executor" ? {
+        pruneCount: this.contextPruneCount,
+        windowCharacters: 0,
+        windowLimitCharacters: MAX_CONTEXT,
+        windowRatio: 0
+      } : {});
+      const request = JSON.stringify({ system: frame.system, messages: frame.messages, tools: frame.tools });
+      const windowCharacters = JSON.stringify(frame.messages).length;
+      const actualTokens = request === frame.actualRequest ? frame.actualTokens : null;
+      return measure(request.length, {
+        actualTokens,
+        actualTokenScope: actualTokens === null ? null : "last_provider_completion",
+        ...role === "executor" ? {
+          pruneCount: this.contextPruneCount,
+          windowCharacters,
+          windowLimitCharacters: MAX_CONTEXT,
+          windowRatio: windowCharacters / MAX_CONTEXT
+        } : {}
+      });
+    };
+    const shared = JSON.stringify({
+      artifact: this.state.artifact,
+      handoff: this.state.handoff,
+      userMessages: this.state.userMessages,
+      sessionContext: this.state.sessionContext
+    });
+    this.state = { ...this.state, contextMetrics: {
+      estimateMethod: "ceil(characters / 4)",
+      limitKind: "monitoring_and_compaction_threshold_not_model_limit",
+      shared: measure(shared.length),
+      planner: local("planner"),
+      executor: local("executor")
+    } };
   }
   _modelName(provider) {
     return provider.model ?? provider.config?.model ?? provider.name ?? null;
@@ -3205,21 +3494,31 @@ function addUsage(total, payload, protocol) {
     if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`${protocol} usage.${field} must be a non-negative integer.`);
     return value;
   };
-  const input = tokens(
-    protocol === "Gemini" ? usage.promptTokenCount ?? usage.inputTokenCount : protocol.startsWith("OpenAI") ? usage.prompt_tokens ?? usage.input_tokens : usage.input_tokens,
-    "input_tokens"
-  );
+  const openAI = protocol.startsWith("OpenAI");
+  const inputDetails = protocol === "OpenAI Responses" ? usage.input_tokens_details : openAI ? usage.prompt_tokens_details : void 0;
+  if (inputDetails != null && !isPlainObject(inputDetails)) {
+    throw new TypeError(`${protocol} usage input token details must be an object.`);
+  }
+  const cacheRead = protocol === "Gemini" ? tokens(usage.cachedContentTokenCount, "cachedContentTokenCount") : protocol === "Anthropic" ? tokens(usage.cache_read_input_tokens, "cache_read_input_tokens") : tokens(inputDetails?.cached_tokens, "cached_tokens");
+  const cacheCreation = protocol === "Anthropic" ? tokens(usage.cache_creation_input_tokens, "cache_creation_input_tokens") : 0;
+  const hasCacheStats = protocol === "Gemini" ? Object.hasOwn(usage, "cachedContentTokenCount") : protocol === "Anthropic" ? Object.hasOwn(usage, "cache_read_input_tokens") || Object.hasOwn(usage, "cache_creation_input_tokens") : Object.hasOwn(inputDetails ?? {}, "cached_tokens");
+  const reportedInput = protocol === "Gemini" ? usage.promptTokenCount ?? usage.inputTokenCount : openAI ? usage.prompt_tokens ?? usage.input_tokens : usage.input_tokens;
+  const baseInput = tokens(reportedInput, "input_tokens");
+  const input = protocol === "Anthropic" ? baseInput + cacheRead + cacheCreation : baseInput;
   const output = tokens(
-    protocol === "Gemini" ? usage.candidatesTokenCount ?? usage.outputTokenCount : protocol.startsWith("OpenAI") ? usage.completion_tokens ?? usage.output_tokens : usage.output_tokens,
+    protocol === "Gemini" ? usage.candidatesTokenCount ?? usage.outputTokenCount : openAI ? usage.completion_tokens ?? usage.output_tokens : usage.output_tokens,
     "output_tokens"
   );
-  const reportedTotal = protocol === "Gemini" ? usage.totalTokenCount : protocol.startsWith("OpenAI") ? usage.total_tokens : void 0;
+  const reportedTotal = protocol === "Gemini" ? usage.totalTokenCount : openAI ? usage.total_tokens : void 0;
   const sum = reportedTotal != null ? tokens(reportedTotal, "total_tokens") : input + output;
   const counters = { input_tokens: input, output_tokens: output, total_tokens: sum };
-  for (const [key, value] of Object.entries(counters)) {
-    if (!Number.isSafeInteger(total[key] + value)) throw new RangeError(`${protocol} usage.${key} exceeds the safe integer range.`);
+  if (hasCacheStats) {
+    counters.cached_input_tokens = cacheRead;
   }
-  for (const [key, value] of Object.entries(counters)) total[key] += value;
+  for (const [key, value] of Object.entries(counters)) {
+    if (!Number.isSafeInteger((total[key] ?? 0) + value)) throw new RangeError(`${protocol} usage.${key} exceeds the safe integer range.`);
+  }
+  for (const [key, value] of Object.entries(counters)) total[key] = (total[key] ?? 0) + value;
 }
 function parsedCall(id, name, raw, provider) {
   try {
@@ -3954,7 +4253,7 @@ function roleConfig(config, role) {
 }
 function createConfigStore(ctx, { onChange = () => {
 }, onError = () => {
-} } = {}) {
+}, settings } = {}) {
   let config = defaultConfig();
   let pending = Promise.resolve();
   let disposed = false;
@@ -4008,6 +4307,16 @@ function createConfigStore(ctx, { onChange = () => {
     return result;
   }
   async function read() {
+    if (settings) {
+      let raw2 = await settings.read();
+      if (raw2 === null) {
+        const values2 = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
+        raw2 = Object.fromEntries(CONFIG_FIELDS.flatMap((field, i) => values2[i] == null ? [] : [[field, values2[i]]]));
+        await settings.write(validate({ ...defaultConfig(), ...raw2 }));
+      }
+      remember(raw2);
+      return { raw: raw2, next: { ...defaultConfig(), ...raw2 } };
+    }
     const values = await Promise.all(CONFIG_FIELDS.map((field) => ctx.storage.get(`config.${field}`)));
     assertActive2();
     const raw = Object.fromEntries(CONFIG_FIELDS.map((field, index) => [field, values[index]]));
@@ -4087,6 +4396,13 @@ function createConfigStore(ctx, { onChange = () => {
         for (const role of ROLES) if (patch[`${role}_api_key`] === "") next[`${role}_api_key`] = previous[`${role}_api_key`];
         validate(next);
         const fields = Object.keys(patch).filter((field) => !(field.endsWith("_api_key") && patch[field] === ""));
+        if (settings) {
+          assertAllowed();
+          await settings.write(next);
+          commit(next);
+          await ctx.events.emit("plugin-config://changed", { pluginId: ctx.pluginId, source: eventSource });
+          return { updatedFields: fields, message: "\u914D\u7F6E\u5DF2\u4FDD\u5B58\uFF0CGUI \u4E0E CLI \u5171\u7528\u6B64\u8BBE\u7F6E\u3002" };
+        }
         const written = [];
         try {
           for (const field of fields) {
@@ -4677,7 +4993,7 @@ for (let index = 0; index < POWERSHELL_SCRIPT.length; index++) {
   scriptBytes[index * 2] = char & 255;
   scriptBytes[index * 2 + 1] = char >>> 8;
 }
-var encodedScript = base64(scriptBytes);
+var encodedScript2 = base64(scriptBytes);
 function bridgeRequest(phase, action, workspacePath, input) {
   const encodedPayload = base64(new TextEncoder().encode(JSON.stringify({ phase, action, workspacePath, input })));
   const chunks = [];
@@ -4696,7 +5012,7 @@ function bridgeRequest(phase, action, workspacePath, input) {
   }
   return {
     bin: "powershell.exe",
-    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript],
+    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript2],
     env,
     timeoutMs: action === "run_command" ? input.timeout_ms + 1e4 : action === "git_diff" ? 65e3 : 6e4
   };
@@ -4832,11 +5148,14 @@ function createEngineToolbox({ ctx, workspacePath, onEvent, assertActive: assert
 var ACTIVE_PHASES = /* @__PURE__ */ new Set(["planning", "executing", "escalated", "awaiting_plan_approval", "paused"]);
 var USAGE_FIELDS = ["input_tokens", "output_tokens", "total_tokens"];
 var emptyUsage2 = () => Object.fromEntries(USAGE_FIELDS.map((field) => [field, 0]));
-function createRuntime(ctx) {
+function createRuntime(ctx, { settings } = {}) {
   let disposed = false;
+  let configRevision = 0;
   const controllers = /* @__PURE__ */ new Set();
   const store = createConfigStore(ctx, {
+    settings,
     onChange: (options) => {
+      configRevision += 1;
       for (const controller of controllers) controller.setOptions(options);
     },
     onError: (error) => {
@@ -4856,9 +5175,10 @@ function createRuntime(ctx) {
     const exposeState = (state) => {
       const providerState = disposed ? {} : {
         ...store.engineOptions,
+        configRevision,
         providers: Object.fromEntries(["planner", "executor"].map((role) => {
           const config = store.role(role);
-          return [role, { protocol: config.protocol, model: config.model }];
+          return [role, { protocol: config.protocol, model: config.model, reasoning: config.reasoning }];
         }))
       };
       return store.sanitize({ ...state, ...providerState, usage });
@@ -5039,6 +5359,7 @@ function createRuntime(ctx) {
   }
   return {
     createController,
+    refreshConfig: () => store.refresh(),
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -5054,7 +5375,7 @@ function createRuntime(ctx) {
 
 // src/plugin/activate.js
 function activate(ctx) {
-  const runtime = createRuntime(ctx);
+  const runtime = createRuntime(ctx, { settings: createSharedSettings(ctx) });
   try {
     const Panel = createPanel(ctx, runtime.createController);
     ctx.ui.registerPanelTab({

@@ -61,3 +61,37 @@ Source/package bundle identical; live report token arithmetic valid
 ```
 
 The Python checks above were replayed during this continuation against the persisted successful benchmark. No additional online model calls were needed.
+
+## Visual settings, shared persistence and CLI (2026-12-11)
+
+- `npm test`: 177 passed, 0 failed, exit 0; includes four context metric cases, UI hydration/protocol/header/pruning cases, shared-file persistence across runtime recreation, and five CLI tests.
+- A real PowerShell bridge test saved settings to an isolated temp `settings.json`, disposed/recreated the GUI runtime, restored both role settings and reasoning, verified live provider state, and confirmed the API Key was redacted from panel export. The temp directory contained only `settings.json` after save; no residual lock/temp/backup file.
+- `npm run cli -- --status`, run against an isolated temp fixture without network/model launch, printed:
+
+```text
+Planner: gpt-6.1-sol [medium] (codex_cli)
+Executor: gpt-6.1-sol [low] (codex_cli)
+阶段: idle
+Shared Context: 70/40000 字符 (0.2%) · 估算 18 Token · 实际 Token 未提供
+Planner Context: 0/40000 字符 (0.0%) · 估算 0 Token · 实际 Token 未提供
+Executor Context: 0/40000 字符 (0.0%) · 估算 0 Token · 实际 Token 未提供
+  剪枝窗口: 0/40000 字符 · 已剪枝 0 次
+planner: 输入 0 · 输出 0 · 总计 0 Token · 缓存 0 (0.00%)
+executor: 输入 0 · 输出 0 · 总计 0 Token · 缓存 0 (0.00%)
+```
+
+- A separate CLI loopback task completed from `planning` to `complete` with input 128, cached input 64 and total 140; CLI renders provider-reported cache as part of input, not as additional total. The HTTP provider tests cover native cache fields for OpenAI Chat/Responses, Anthropic and Gemini.
+- `npm run package`: generated the latest 256,682-byte self-contained GUI bundle in `dist/oc-orchestrator`.
+- `npm run build -- --check`: 256,682 bytes, no external imports.
+- Packaged config template has blank API keys; root `config.json` remains ignored. Backup scan was empty; no repository `bench_oc` directory remains.
+- The panel is verified through deterministic hook-host integration tests; its rendered fixture includes:
+
+```text
+Planner: gpt-6.1-sol [medium]
+Executor: gpt-6.1-sol [low]
+共享 Shared: 39000 字符 · ≈9750 Token
+Planner Local: 39000 字符 · ≈9750 Token
+Executor Local: 8000 字符 · ≈2000 Token · 局部窗口 6000 字符 · 已剪枝 1 次
+```
+
+  The CLI output is from a real Node CLI process with an isolated settings fixture. Neither is a screenshot or manual re-check of the CC GUI window.
